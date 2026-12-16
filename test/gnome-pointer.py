@@ -76,5 +76,64 @@ class PointerTest(unittest.TestCase):
         self.desktop.notify.assert_not_called()
 
 
+class PlasmaTest(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict("os.environ", {"XDG_CURRENT_DESKTOP": "KDE"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.time = 5.0
+        clock = patch("time.monotonic", side_effect=lambda: self.time)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def keyboard(self, layouts, index):
+        bus = Mock()
+        answers = {"getLayoutsList": layouts, "getLayout": index}
+        bus.call_sync.side_effect = lambda *a: Mock(
+            unpack=Mock(return_value=(answers[a[3]],))
+        )
+        return portal["Keyboard"](bus)
+
+    def test_layout_from_plasma(self):
+        layouts = [("us", "", "English"), ("br", "", "Portuguese")]
+        self.assertEqual(self.keyboard(layouts, 1).plasma_layout(), "br")
+        layouts = [("us", "intl", "English (intl)")]
+        self.assertEqual(self.keyboard(layouts, 0).plasma_layout(), "us+intl")
+        # A layout index Plasma no longer lists falls back to US keys.
+        error = type("GError", (Exception,), {})
+        with patch.object(portal["GLib"], "Error", error):
+            self.assertEqual(self.keyboard(layouts, 3).plasma_layout(), "us")
+        self.assertIsNone(self.keyboard(layouts, 0).settings)
+
+    def idle(self, **state):
+        idle = object.__new__(portal["PlasmaIdle"])
+        idle.idle_since, idle.input_at = None, 0.0
+        for name, value in state.items():
+            setattr(idle, name, value)
+        return idle
+
+    def test_idle_seconds(self):
+        self.time = 6.0
+        # No input for 100 ms before KWin said so at 5.0.
+        self.assertAlmostEqual(self.idle(idle_since=5.0).seconds(0), 1.1)
+        # A resume right after our own input is ours.
+        self.assertAlmostEqual(self.idle(input_at=5.0).seconds(4.9), 1.1)
+        # A later one is the person's.
+        self.assertAlmostEqual(self.idle(input_at=5.0).seconds(4.0), 1.0)
+
+    def test_person_takes_control(self):
+        activity, idle = portal["Activity"](), self.idle(idle_since=1.0)
+        activity.sent = 5.0
+        idle.resumed()
+        for self.time in (5.1, 5.2, 5.3):
+            activity.update(self.time, idle.seconds(activity.sent))
+        self.assertFalse(activity.active(self.time))
+        self.time = 6.0
+        idle.resumed()
+        for self.time in (6.0, 6.05, 6.1):
+            activity.update(self.time, idle.seconds(activity.sent))
+        self.assertTrue(activity.active(self.time))
+
+
 if __name__ == "__main__":
     unittest.main()

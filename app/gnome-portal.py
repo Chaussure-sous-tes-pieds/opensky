@@ -88,12 +88,39 @@ def layout_keys(layout, variant=""):
     return found
 
 
+def plasma():
+    return "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")
+
+
 class Keyboard:
     """GNOME ignores a key that the active layout doesn't have, without an error."""
 
-    def __init__(self):
-        self.settings = Gio.Settings.new("org.gnome.desktop.input-sources")
+    def __init__(self, bus):
+        self.bus = bus
+        # Plasma has no GNOME schemas, and Gio aborts on a missing one.
+        schema = "org.gnome.desktop.input-sources"
+        self.settings = None if plasma() else Gio.Settings.new(schema)
         self.layouts = {}
+
+    def plasma_layout(self):
+        def call(method):
+            return self.bus.call_sync(
+                "org.kde.keyboard",
+                "/Layouts",
+                "org.kde.KeyboardLayouts",
+                method,
+                None,
+                None,
+                0,
+                1000,
+                None,
+            ).unpack()[0]
+
+        try:
+            layout, variant, _name = call("getLayoutsList")[call("getLayout")]
+        except (GLib.Error, IndexError):
+            return "us"
+        return layout + ("+" + variant if variant else "")
 
     def layout(self, name):
         if name not in self.layouts:
@@ -101,6 +128,8 @@ class Keyboard:
         return self.layouts[name]
 
     def active(self):
+        if self.settings is None:
+            return self.layout(self.plasma_layout())
         # The most recently used source comes first. GNOME keeps it up to date.
         sources = self.settings.get_value("mru-sources").unpack()
         available = self.settings.get_value("sources").unpack()
@@ -131,6 +160,142 @@ class Keyboard:
             return keys[char][0], False
         # Apps match Ctrl + C by position when the layout has no Latin letters.
         return self.layout("us")[char][1], True
+
+
+class Message(ctypes.Structure):
+    _fields_ = [
+        ("name", ctypes.c_char_p),
+        ("signature", ctypes.c_char_p),
+        ("types", ctypes.POINTER(ctypes.c_void_p)),
+    ]
+
+
+class Interface(ctypes.Structure):
+    _fields_ = [
+        ("name", ctypes.c_char_p),
+        ("version", ctypes.c_int),
+        ("method_count", ctypes.c_int),
+        ("methods", ctypes.POINTER(Message)),
+        ("event_count", ctypes.c_int),
+        ("events", ctypes.POINTER(Message)),
+    ]
+
+
+class PlasmaIdle:
+    """Plasma has no IdleMonitor. KWin's ext-idle-notify-v1 says when input
+    stops for TIMEOUT ms and when it returns, which gives the same answer."""
+
+    TIMEOUT = 100
+    # KWin reports our own input a little after the portal call returns.
+    LAG = 0.25
+
+    def __init__(self, display=None):
+        wl = self.wl = ctypes.CDLL("libwayland-client.so.0")
+        void, number = ctypes.c_void_p, ctypes.c_uint32
+        wl.wl_display_connect.restype = void
+        wl.wl_display_connect.argtypes = [ctypes.c_char_p]
+        wl.wl_proxy_marshal_flags.restype = void
+        wl.wl_proxy_get_version.restype = number
+        wl.wl_proxy_get_version.argtypes = [void]
+        wl.wl_proxy_add_listener.argtypes = [void, void, void]
+        for name in ("roundtrip", "dispatch", "flush", "get_fd"):
+            getattr(wl, "wl_display_" + name).argtypes = [void]
+        self.display = wl.wl_display_connect(display)
+        if not self.display:
+            raise RuntimeError("no Wayland display")
+        # libwayland reads these while the connection lives, so keep them.
+        none = (void * 3)()
+        self.notification = Interface(
+            b"ext_idle_notification_v1",
+            1,
+            1,
+            (Message * 1)(Message(b"destroy", b"", none)),
+            2,
+            (Message * 2)(Message(b"idled", b"", none), Message(b"resumed", b"", none)),
+        )
+        seat = Interface.in_dll(wl, "wl_seat_interface")
+        self.types = (void * 3)(
+            ctypes.addressof(self.notification), None, ctypes.addressof(seat)
+        )
+        self.notifier = Interface(
+            b"ext_idle_notifier_v1",
+            1,
+            2,
+            (Message * 2)(
+                Message(b"destroy", b"", none),
+                Message(b"get_idle_notification", b"nuo", self.types),
+            ),
+            0,
+            None,
+        )
+        self.names = {}
+        found = ctypes.CFUNCTYPE(None, void, void, number, ctypes.c_char_p, number)
+        gone = ctypes.CFUNCTYPE(None, void, void, number)
+        state = ctypes.CFUNCTYPE(None, void, void)
+        names = self.names
+        self.callbacks = [
+            found(lambda _d, _r, name, kind, _v: names.setdefault(kind, name)),
+            gone(lambda *_: None),
+            state(lambda *_: self.idled()),
+            state(lambda *_: self.resumed()),
+        ]
+        listeners = [ctypes.cast(c, void) for c in self.callbacks]
+        self.registry_listener = (void * 2)(*listeners[:2])
+        self.listener = (void * 2)(*listeners[2:])
+        wl_registry = Interface.in_dll(wl, "wl_registry_interface")
+        registry = self.marshal(self.display, 1, wl_registry, None)
+        wl.wl_proxy_add_listener(registry, self.registry_listener, None)
+        wl.wl_display_roundtrip(self.display)
+        if not {b"ext_idle_notifier_v1", b"wl_seat"} <= self.names.keys():
+            raise RuntimeError("the compositor has no ext-idle-notify-v1")
+
+        def bind(interface):
+            name = self.names[interface.name]
+            args = (number(name), interface.name, number(1), None)
+            return self.marshal(registry, 0, interface, *args, version=1)
+
+        seat_proxy, notifier = bind(seat), bind(self.notifier)
+        timeout = number(self.TIMEOUT)
+        args = (None, timeout, void(seat_proxy))
+        watch = self.marshal(notifier, 1, self.notification, *args)
+        wl.wl_proxy_add_listener(watch, self.listener, None)
+        wl.wl_display_flush(self.display)
+        self.idle_since, self.input_at = time.monotonic(), 0.0
+
+    def marshal(self, proxy, opcode, interface, *args, version=None):
+        if version is None:
+            version = self.wl.wl_proxy_get_version(proxy)
+        return self.wl.wl_proxy_marshal_flags(
+            ctypes.c_void_p(proxy),
+            ctypes.c_uint32(opcode),
+            ctypes.c_void_p(ctypes.addressof(interface)),
+            ctypes.c_uint32(version),
+            ctypes.c_uint32(0),
+            *args,
+        )
+
+    def idled(self):
+        self.idle_since = time.monotonic()
+
+    def resumed(self):
+        self.idle_since, self.input_at = None, time.monotonic()
+
+    def fd(self):
+        return self.wl.wl_display_get_fd(self.display)
+
+    def dispatch(self, *_):
+        return self.wl.wl_display_dispatch(self.display) >= 0
+
+    def seconds(self, sent):
+        """Seconds since the latest input, ours included, like GetIdletime."""
+        now = time.monotonic()
+        if self.idle_since is not None:
+            latest = self.idle_since - self.TIMEOUT / 1000
+        else:
+            latest = self.input_at
+        if 0 <= latest - sent < self.LAG:
+            latest = sent
+        return now - latest
 
 
 class Activity:
@@ -180,7 +345,20 @@ class Desktop:
         self.emit = emit
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.activity = Activity()
-        self.keyboard = Keyboard()
+        self.keyboard = Keyboard(self.bus)
+        self.plasma_idle = None
+        if plasma():
+            try:
+                self.plasma_idle = PlasmaIdle()
+                GLib.io_add_watch(
+                    self.plasma_idle.fd(),
+                    GLib.PRIORITY_DEFAULT,
+                    GLib.IOCondition.IN,
+                    self.plasma_idle.dispatch,
+                )
+            except (OSError, RuntimeError) as error:
+                # Moving the pointer still takes control back.
+                print("No key presses from Plasma:", error, file=sys.stderr)
         self.session = self.pipeline = self.sample = None
         self.cursor = self.target = None
         self.observed = self.requested = 0
@@ -436,7 +614,12 @@ class Desktop:
         return reply.unpack()[0] / 1000
 
     def poll(self):
-        idle = self.idle()
+        if self.plasma_idle:
+            idle = self.plasma_idle.seconds(self.activity.sent)
+        elif plasma():
+            return True
+        else:
+            idle = self.idle()
         self.activity.update(time.monotonic(), idle)
         return True
 

@@ -96,6 +96,14 @@ const apps = {
   notepad: ["gnome-text-editor"],
 };
 const gnomeApps = { ...apps, settings: ["gnome-control-center"] };
+const plasmaApps = {
+  ...apps,
+  calculator: ["kcalc"],
+  calendar: ["merkuro-calendar"],
+  settings: ["systemsettings"],
+  textedit: ["kate"],
+  notepad: ["kate"],
+};
 function launch(name, list = apps) {
   if (!Object.hasOwn(list, name)) throw Error("Unknown Linux application");
   const [bin, ...args] = list[name];
@@ -115,7 +123,13 @@ function linux(env = process.env, exec = run) {
     const driver = gnome();
     return {
       ...driver,
-      launch: (name) => launch(name, gnomeApps),
+      launch: (name) =>
+        launch(
+          name,
+          (env.XDG_CURRENT_DESKTOP || "").split(":").includes("KDE")
+            ? plasmaApps
+            : gnomeApps,
+        ),
       async press(value) {
         const names = normalizeShortcut(value).split("+");
         chord(names.join("+"));

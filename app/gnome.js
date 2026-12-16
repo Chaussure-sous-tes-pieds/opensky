@@ -1,5 +1,6 @@
-// GNOME Wayland only lets an app see the screen or send input through the
-// desktop portal. One helper holds that session, so the person approves once.
+// GNOME and KDE Plasma on Wayland only let an app see the screen or send input
+// through the desktop portal. One helper holds that session, so the person
+// approves once.
 const { spawn: start } = require("node:child_process");
 const path = require("node:path");
 
@@ -27,11 +28,13 @@ const symbols = {
   meta: 0xffeb,
 };
 
+// Plasma implements the same RemoteDesktop and ScreenCast portals.
 function isGnomeWayland(env) {
+  const desktops = (env.XDG_CURRENT_DESKTOP || "").split(":");
   return Boolean(
     env.WAYLAND_DISPLAY &&
     !env.HYPRLAND_INSTANCE_SIGNATURE &&
-    (env.XDG_CURRENT_DESKTOP || "").split(":").includes("GNOME"),
+    (desktops.includes("GNOME") || desktops.includes("KDE")),
   );
 }
 

@@ -86,6 +86,20 @@ Opensky waits for GNOME to confirm the pointer position before clicking. Recordi
 
 **If Electron reports a sandbox error**, keep the sandbox enabled. Ask your system administrator to check the sandbox policy for your installation.
 
+## KDE Plasma on Wayland
+
+Plasma implements the same desktop portals, so Opensky uses the GNOME path above with a few differences. Tested on Plasma 6.8 with one display.
+
+1. Click **Test** under **Settings → Permissions → Desktop control**, or run your first command.
+2. Plasma asks to share the screen and allow remote control. Allow both and keep the option to remember the choice.
+3. Later sessions start without the dialog.
+
+**Set a shortcut.** In **System Settings → Keyboard → Shortcuts**, add a command that runs `opensky`, and another that runs `opensky --stop`.
+
+**Take back control.** Move the mouse, click or press any key while Opensky works. Plasma reports key presses and clicks through the `ext-idle-notify-v1` Wayland protocol. If the compositor lacks it, only pointer movement pauses Opensky.
+
+**Typing.** Opensky reads the active layout from Plasma. Characters that need a dead key, such as `ã` on a Brazilian layout, are pasted like on GNOME.
+
 ## niri and Sway
 
 This experimental mode accepts `scroll`, `screenshot`, `open` and `label` in the bar on **one active display**. It skips connection setup, automatic listening and model requests. Quit any running copy of Opensky first.

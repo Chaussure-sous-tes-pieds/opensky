@@ -58,10 +58,12 @@ function helper(reply) {
   return { spawn, started, sent };
 }
 
-test("use the portal on GNOME Wayland only", () => {
+test("use the portal on GNOME and Plasma Wayland only", () => {
   const wayland = { WAYLAND_DISPLAY: "wayland-0" };
   assert(isGnomeWayland({ ...wayland, XDG_CURRENT_DESKTOP: "ubuntu:GNOME" }));
-  assert(!isGnomeWayland({ ...wayland, XDG_CURRENT_DESKTOP: "KDE" }));
+  assert(isGnomeWayland({ ...wayland, XDG_CURRENT_DESKTOP: "KDE" }));
+  assert(!isGnomeWayland({ ...wayland, XDG_CURRENT_DESKTOP: "sway" }));
+  assert(!isGnomeWayland({ XDG_CURRENT_DESKTOP: "KDE" }));
   assert(!isGnomeWayland({ XDG_CURRENT_DESKTOP: "GNOME" }));
   assert(
     !isGnomeWayland({
@@ -71,6 +73,7 @@ test("use the portal on GNOME Wayland only", () => {
     }),
   );
   assert(linux({ ...wayland, XDG_CURRENT_DESKTOP: "GNOME" }).gnome);
+  assert(linux({ ...wayland, XDG_CURRENT_DESKTOP: "KDE" }).gnome);
 });
 
 test("recording on the secondary display never guesses a source", () => {
