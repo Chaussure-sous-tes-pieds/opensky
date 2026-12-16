@@ -1,5 +1,6 @@
 """Exercise the actual portal callbacks without a desktop session or physical input."""
 import runpy
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -78,7 +79,12 @@ class PointerTest(unittest.TestCase):
 
 class PlasmaTest(unittest.TestCase):
     def setUp(self):
-        env = patch.dict("os.environ", {"XDG_CURRENT_DESKTOP": "KDE"})
+        self.config = tempfile.TemporaryDirectory()
+        self.addCleanup(self.config.cleanup)
+        env = patch.dict(
+            "os.environ",
+            {"XDG_CURRENT_DESKTOP": "KDE", "XDG_CONFIG_HOME": self.config.name},
+        )
         env.start()
         self.addCleanup(env.stop)
         self.time = 5.0
@@ -94,11 +100,20 @@ class PlasmaTest(unittest.TestCase):
         )
         return portal["Keyboard"](bus)
 
+    def kxkbrc(self, text):
+        with open(Path(self.config.name) / "kxkbrc", "w") as f:
+            f.write(text)
+
     def test_layout_from_plasma(self):
-        layouts = [("us", "", "English"), ("br", "", "Portuguese")]
+        # The second field is the person's label, never a variant.
+        layouts = [("us", "", "English"), ("br", "BR", "Portuguese")]
         self.assertEqual(self.keyboard(layouts, 1).plasma_layout(), "br")
-        layouts = [("us", "intl", "English (intl)")]
+        self.kxkbrc("[Layout]\nLayoutList=us,br\nVariantList=intl,\nUse=true\n")
         self.assertEqual(self.keyboard(layouts, 0).plasma_layout(), "us+intl")
+        self.assertEqual(self.keyboard(layouts, 1).plasma_layout(), "br")
+        # A config that doesn't match what Plasma reports is ignored.
+        self.kxkbrc("[Layout]\nLayoutList=de\nVariantList=nodeadkeys\n")
+        self.assertEqual(self.keyboard(layouts, 0).plasma_layout(), "us")
         # A layout index Plasma no longer lists falls back to US keys.
         error = type("GError", (Exception,), {})
         with patch.object(portal["GLib"], "Error", error):
@@ -117,9 +132,14 @@ class PlasmaTest(unittest.TestCase):
         # No input for 100 ms before KWin said so at 5.0.
         self.assertAlmostEqual(self.idle(idle_since=5.0).seconds(0), 1.1)
         # A resume right after our own input is ours.
-        self.assertAlmostEqual(self.idle(input_at=5.0).seconds(4.9), 1.1)
+        self.time = 5.2
+        self.assertAlmostEqual(self.idle(input_at=5.0).seconds(4.9), 0.3)
         # A later one is the person's.
-        self.assertAlmostEqual(self.idle(input_at=5.0).seconds(4.0), 1.0)
+        self.time = 5.1
+        self.assertAlmostEqual(self.idle(input_at=5.07).seconds(4.8), 0.03)
+        # Busy long after our last event: someone kept typing.
+        self.time = 6.0
+        self.assertAlmostEqual(self.idle(input_at=5.0).seconds(4.9), 0)
 
     def test_person_takes_control(self):
         activity, idle = portal["Activity"](), self.idle(idle_since=1.0)
@@ -131,6 +151,15 @@ class PlasmaTest(unittest.TestCase):
         self.time = 6.0
         idle.resumed()
         for self.time in (6.0, 6.05, 6.1):
+            activity.update(self.time, idle.seconds(activity.sent))
+        self.assertTrue(activity.active(self.time))
+
+    def test_person_types_during_ours(self):
+        # The person starts typing while we type, so KWin never reports idle.
+        activity, idle = portal["Activity"](), self.idle(idle_since=1.0)
+        activity.sent = 5.0
+        idle.resumed()
+        for self.time in (5.2, 5.5, 5.6, 5.7):
             activity.update(self.time, idle.seconds(activity.sent))
         self.assertTrue(activity.active(self.time))
 

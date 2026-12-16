@@ -6,6 +6,7 @@ GNOME asks the person before a session starts and shows an indicator while it is
 open. Nothing here needs root, a uinput device or a shell extension.
 """
 
+import configparser
 import ctypes
 import json
 import os
@@ -117,10 +118,24 @@ class Keyboard:
             ).unpack()[0]
 
         try:
-            layout, variant, _name = call("getLayoutsList")[call("getLayout")]
+            index = call("getLayout")
+            # (short name, label, long name): no variant here.
+            layout = call("getLayoutsList")[index][0]
         except (GLib.Error, IndexError):
             return "us"
-        return layout + ("+" + variant if variant else "")
+        # The variant is only in kxkbrc, in the same order as the layouts.
+        config = configparser.ConfigParser(interpolation=None, strict=False)
+        home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        try:
+            config.read(os.path.join(home, "kxkbrc"), encoding="utf-8")
+        except (configparser.Error, UnicodeDecodeError):
+            pass
+        names = config.get("Layout", "LayoutList", fallback="").split(",")
+        variants = config.get("Layout", "VariantList", fallback="").split(",")
+        if index < len(names) and names[index] == layout and index < len(variants):
+            variant = variants[index].strip()
+            return layout + ("+" + variant if variant else "")
+        return layout
 
     def layout(self, name):
         if name not in self.layouts:
@@ -207,7 +222,7 @@ class PlasmaIdle:
         none = (void * 3)()
         self.notification = Interface(
             b"ext_idle_notification_v1",
-            1,
+            2,
             1,
             (Message * 1)(Message(b"destroy", b"", none)),
             2,
@@ -217,13 +232,16 @@ class PlasmaIdle:
         self.types = (void * 3)(
             ctypes.addressof(self.notification), None, ctypes.addressof(seat)
         )
+        # Version 2 adds a notification that ignores idle inhibitors, so a
+        # playing video can't hide the person's key presses.
         self.notifier = Interface(
             b"ext_idle_notifier_v1",
-            1,
             2,
-            (Message * 2)(
+            3,
+            (Message * 3)(
                 Message(b"destroy", b"", none),
                 Message(b"get_idle_notification", b"nuo", self.types),
+                Message(b"get_input_idle_notification", b"2nuo", self.types),
             ),
             0,
             None,
@@ -234,7 +252,7 @@ class PlasmaIdle:
         state = ctypes.CFUNCTYPE(None, void, void)
         names = self.names
         self.callbacks = [
-            found(lambda _d, _r, name, kind, _v: names.setdefault(kind, name)),
+            found(lambda _d, _r, name, kind, v: names.setdefault(kind, (name, v))),
             gone(lambda *_: None),
             state(lambda *_: self.idled()),
             state(lambda *_: self.resumed()),
@@ -249,15 +267,17 @@ class PlasmaIdle:
         if not {b"ext_idle_notifier_v1", b"wl_seat"} <= self.names.keys():
             raise RuntimeError("the compositor has no ext-idle-notify-v1")
 
-        def bind(interface):
-            name = self.names[interface.name]
-            args = (number(name), interface.name, number(1), None)
-            return self.marshal(registry, 0, interface, *args, version=1)
+        def bind(interface, version):
+            name, offered = self.names[interface.name]
+            version = min(version, offered)
+            args = (number(name), interface.name, number(version), None)
+            return self.marshal(registry, 0, interface, *args, version=version)
 
-        seat_proxy, notifier = bind(seat), bind(self.notifier)
+        seat_proxy, notifier = bind(seat, 1), bind(self.notifier, 2)
         timeout = number(self.TIMEOUT)
         args = (None, timeout, void(seat_proxy))
-        watch = self.marshal(notifier, 1, self.notification, *args)
+        opcode = 2 if wl.wl_proxy_get_version(notifier) >= 2 else 1
+        watch = self.marshal(notifier, opcode, self.notification, *args)
         wl.wl_proxy_add_listener(watch, self.listener, None)
         wl.wl_display_flush(self.display)
         self.idle_since, self.input_at = time.monotonic(), 0.0
@@ -293,6 +313,10 @@ class PlasmaIdle:
             latest = self.idle_since - self.TIMEOUT / 1000
         else:
             latest = self.input_at
+            # Our own input goes idle TIMEOUT ms after the last event we sent.
+            # A seat that stays busy longer has input from someone else.
+            if now - sent > self.TIMEOUT / 1000 + self.LAG:
+                latest = now
         if 0 <= latest - sent < self.LAG:
             latest = sent
         return now - latest
