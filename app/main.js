@@ -116,7 +116,7 @@ const {
   reviewCount,
 } = require("./controls/review");
 const { paste } = require("./paste");
-const { portalDisplay, portalSource } = require("./gnome");
+const { portalDisplay, portalSource, screensIn } = require("./gnome");
 const { createShare, primarySource } = require("./share");
 const { Login, LOGIN_FLAG } = require("./login");
 const {
@@ -1469,6 +1469,18 @@ async function execute(steps, localOnly, resolveStep) {
       throw Error("Paused · You took control");
     return current;
   };
+  // Without an effect nobody knows what a click is for, so it would need an
+  // approval. Nothing was sent yet. Let the model say it first.
+  if (
+    !localOnly &&
+    driver.gnome &&
+    provider() === "custom" &&
+    reviewMode() !== "never" &&
+    steps.some((s) => s.action.includes("click") && s.effect == null)
+  )
+    throw Object.assign(Error("Every click needs its effect"), {
+      harmless: true,
+    });
   for (const [index, step] of steps.entries()) {
     // How many steps of this call are behind us, if one can’t be sent.
     guard.done = index;
@@ -1870,7 +1882,10 @@ function connect() {
       const count = reviewCount();
       countInput();
       // A picture from a moment ago comes with the counts from back then.
-      const { frame, hands } = (background !== true && guard.takeFrame()) || {
+      const moved = background !== true && (await driver.follow?.());
+      if (token !== epoch) return "";
+      const recent = background !== true && guard.takeFrame();
+      const { frame, hands } = (!moved && recent) || {
         hands: guard.hands(),
         frame: await media("frame"),
       };
@@ -2332,6 +2347,8 @@ else
     configPath = path.join(app.getPath("userData"), "preferences.json");
     if (driver.gnome) {
       const file = path.join(app.getPath("userData"), "gnome-session");
+      driver.portal.split = (monitor) =>
+        screensIn(screen.getAllDisplays(), primary(), monitor);
       driver.portal.token = {
         load: () => {
           try {

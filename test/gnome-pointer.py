@@ -39,6 +39,17 @@ class FrameTest(unittest.TestCase):
         self.push(b"12345678")
         self.assertEqual(self.desktop.frame({})[1], b"12345678")
 
+    def test_one_screen_of_a_workspace(self):
+        self.push(b"abcdefgh")
+        view = {"x": 1, "y": 0, "width": 1, "height": 1}
+        self.assertEqual(
+            self.desktop.see(view), {"monitor": {"positioned": True, **view}}
+        )
+        size, pixels = self.desktop.frame({})
+        self.assertEqual((size["width"], size["height"], pixels), (1, 1, b"efgh"))
+        with self.assertRaises(RuntimeError):
+            self.desktop.see({**view, "x": 2})
+
     def test_incomplete_frame_is_rejected(self):
         self.push(b"abc")
         with self.assertRaises(RuntimeError):

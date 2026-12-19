@@ -62,6 +62,23 @@ function portalSource(sources, displays, selected) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+// Plasma shares every screen as one picture, in which small text can't be read.
+// Returns each screen, the main one first, if that picture is exactly all of
+// them together. Otherwise null, and the picture stays as it is.
+function screensIn(displays, main, shared) {
+  if (shared?.positioned !== false || displays.length < 2) return null;
+  const all = displays.map(({ bounds }) => bounds);
+  const left = Math.min(...all.map((b) => b.x));
+  const top = Math.min(...all.map((b) => b.y));
+  const width = Math.max(...all.map((b) => b.x + b.width)) - left;
+  const height = Math.max(...all.map((b) => b.y + b.height)) - top;
+  if (left || top || width !== shared.width || height !== shared.height)
+    return null;
+  return [main, ...displays.filter(({ id }) => id !== main.id)].map(
+    ({ bounds: { x, y, width, height } }) => ({ x, y, width, height }),
+  );
+}
+
 class Portal {
   constructor({ spawn = start, silent = SILENT } = {}) {
     this.spawn = spawn;
@@ -74,6 +91,8 @@ class Portal {
     this.allowed = false;
     // Replaced by the app so a later launch can skip the GNOME dialog.
     this.token = { load: () => null, save: () => {} };
+    // Replaced by the app to look at one screen of a shared workspace.
+    this.split = () => null;
     // Called if sharing ends without Opensky asking for it.
     this.ended = () => {};
   }
@@ -209,10 +228,38 @@ class Portal {
     await Promise.race([ready, this.gone]);
     if (!current()) throw Error(failure || ENDED);
     this.contacted = true;
-    const { monitor } = await this.send("start", { token: this.token.load() });
+    let { monitor } = await this.send("start", { token: this.token.load() });
     if (!current()) throw Error(ENDED);
+    this.screens = this.split(monitor);
+    if (this.screens) {
+      ({ monitor } = await this.send("see", this.screens[0]));
+      if (!current()) throw Error(ENDED);
+    }
     this.bounds = monitor;
     this.rest();
+  }
+  // Look at the screen with the active window. Only call this between two
+  // pictures for the AI, never while it acts on one. True if the screen changed.
+  async follow() {
+    // The first picture opens the session. Wait for it to know the screens.
+    if (!this.allowed) return false;
+    await this.resume();
+    if (!this.bounds || !this.screens) return false;
+    const { turn } = this;
+    const place = await this.call("focus");
+    const frame = place.behind || place.frame;
+    if (!frame) return false;
+    const x = frame.x + frame.width / 2,
+      y = frame.y + frame.height / 2;
+    const next = this.screens.find(
+      (s) => x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height,
+    );
+    const now = this.bounds;
+    if (!next || !now || (next.x === now.x && next.y === now.y)) return false;
+    const { monitor } = await this.call("see", next);
+    if (this.turn !== turn) throw Error(ENDED);
+    this.bounds = monitor;
+    return true;
   }
   // Stop sharing when Opensky has nothing to do. A voice session that is still
   // listening can resume with its next request.
@@ -298,6 +345,7 @@ function gnome(options) {
       if (window) front = app ? { id: app, name: app.split(".").at(-1) } : null;
       return window ? { window, frame, bounds: portal.bounds } : null;
     },
+    follow: () => portal.follow(),
     async monitor() {
       await portal.resume();
       return portal.bounds;
@@ -332,4 +380,11 @@ function gnome(options) {
     paste: () => portal.call("paste"),
   };
 }
-module.exports = { gnome, isGnomeWayland, portalDisplay, portalSource, Portal };
+module.exports = {
+  gnome,
+  isGnomeWayland,
+  screensIn,
+  portalDisplay,
+  portalSource,
+  Portal,
+};

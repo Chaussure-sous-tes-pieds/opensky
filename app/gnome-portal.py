@@ -343,11 +343,20 @@ class PlasmaWindow:
       <method name="Active"><arg type="s" direction="in"/></method>
     </interface></node>"""
     SCRIPT = """
+function place(w) {
+  const g = w.frameGeometry;
+  return { x: g.x, y: g.y, width: g.width, height: g.height };
+}
 function tell() {
-  const w = workspace.activeWindow, g = w && w.frameGeometry;
+  const w = workspace.activeWindow, own = %d;
+  // While Opensky's own bar or the desktop is active, the top window is in use.
+  const behind = w && w.pid !== own && !w.desktopWindow ? null : workspace.stackingOrder.filter(
+    (o) => o.normalWindow && !o.minimized && o.pid !== own).pop();
   callDBus(%s, "/Window", "app.opensky.Window", "Active", JSON.stringify(
-    w ? { id: String(w.internalId), pid: w.pid, app: String(w.desktopFileName || w.resourceClass),
-          x: g.x, y: g.y, width: g.width, height: g.height } : null));
+    Object.assign({ behind: behind ? place(behind) : null },
+      w ? { id: String(w.internalId), pid: w.pid,
+            app: String(w.desktopFileName || w.resourceClass) } : {},
+      w ? place(w) : {})));
 }
 function watch(w) {
   w.frameGeometryChanged.connect(() => {
@@ -379,7 +388,7 @@ tell();
         file = tempfile.NamedTemporaryFile("w", suffix=".js", delete=False)
         try:
             with file:
-                file.write(self.SCRIPT % json.dumps(bus.get_unique_name()))
+                file.write(self.SCRIPT % (os.getppid(), json.dumps(bus.get_unique_name())))
             number = self.scripting("loadScript", V("(ss)", (file.name, self.NAME)))
             self.kwin("/Scripting/Script%d" % number, "org.kde.kwin.Script", "run")
         finally:
@@ -447,6 +456,8 @@ class Desktop:
     # When a frame last came without the pointer.
     hidden = 0
 
+    view = None
+
     def __init__(self, loop, emit):
         self.loop = loop
         self.emit = emit
@@ -471,7 +482,7 @@ class Desktop:
             except (OSError, RuntimeError) as error:
                 # Moving the pointer still takes control back.
                 print("No key presses from Plasma:", error, file=sys.stderr)
-        self.session = self.pipeline = self.sample = None
+        self.session = self.pipeline = self.sample = self.view = None
         self.cursor = self.target = None
         self.observed = self.requested = 0
         self.count = 0
@@ -644,6 +655,8 @@ class Desktop:
         )
 
     def monitor(self):
+        if self.view:
+            return {"positioned": True, **self.view}
         return {
             "positioned": self.positioned,
             "x": self.origin[0],
@@ -750,6 +763,22 @@ class Desktop:
 
     # Commands
 
+    def see(self, message):
+        """Show only one screen of a shared workspace, at its full size."""
+        view = {key: message[key] for key in ("x", "y", "width", "height")}
+        left, top = view["x"] - self.origin[0], view["y"] - self.origin[1]
+        if (
+            view["width"] <= 0
+            or view["height"] <= 0
+            or left < 0
+            or top < 0
+            or left + view["width"] > self.size[0]
+            or top + view["height"] > self.size[1]
+        ):
+            raise RuntimeError("That screen isn't shared.")
+        self.view = view
+        return {"monitor": self.monitor()}
+
     def frame(self, _message):
         caps = self.sample.get_caps().get_structure(0)
         width, height = caps.get_value("width"), caps.get_value("height")
@@ -758,10 +787,22 @@ class Desktop:
         if len(payload) < width * height * 4 or len(payload) % height:
             raise RuntimeError("Invalid GNOME screen frame.")
         stride = len(payload) // height
-        if stride != width * 4:
+        left = top = 0
+        columns, rows = width, height
+        if self.view:
+            # Frames use physical pixels, the view logical ones.
+            across, down = width / self.size[0], height / self.size[1]
+            left = round((self.view["x"] - self.origin[0]) * across)
+            top = round((self.view["y"] - self.origin[1]) * down)
+            columns = min(width - left, round(self.view["width"] * across))
+            rows = min(height - top, round(self.view["height"] * down))
+        if stride != columns * 4 or rows != height:
+            start, end = left * 4, (left + columns) * 4
             payload = b"".join(
-                payload[y * stride : y * stride + width * 4] for y in range(height)
+                payload[y * stride + start : y * stride + end]
+                for y in range(top, top + rows)
             )
+            width, height = columns, rows
         return {"width": width, "height": height, "format": "BGRA"}, payload
 
     def pointer(self, _message):
@@ -776,10 +817,11 @@ class Desktop:
     def focus(self, _message):
         window = self.window and self.window.active
         # Opensky's own bar never gets keys from Opensky.
-        if not window or window["pid"] == os.getppid():
-            return {"window": None}
+        if not window or window.get("pid") in (None, os.getppid()):
+            return {"window": None, "behind": window and window.get("behind")}
         return {
             "window": window["id"],
+            "behind": window["behind"],
             "app": window["app"],
             "frame": {k: window[k] for k in ("x", "y", "width", "height")},
         }
@@ -917,6 +959,7 @@ COMMANDS = (
     "frame",
     "pointer",
     "focus",
+    "see",
     "settle",
     "move",
     "click",

@@ -8,6 +8,7 @@ const {
   isGnomeWayland,
   portalDisplay,
   portalSource,
+  screensIn,
 } = require("../app/gnome");
 const { linux } = require("../app/linux");
 const { permissions } = require("../app/permissions");
@@ -104,6 +105,45 @@ test("the portal confirms movement before allowing a click", (t) => {
   );
   if (result.error?.code === "ENOENT") return t.skip("Python 3 is unavailable");
   assert.equal(result.status, 0, String(result.stderr));
+});
+
+test("a workspace shared as one picture shows the screen in use", async () => {
+  const main = { id: 1, bounds: { x: 0, y: 232, width: 2560, height: 1440 } };
+  const side = { id: 2, bounds: { x: 2560, y: 0, width: 1080, height: 1920 } };
+  const all = { positioned: false, x: 0, y: 0, width: 3640, height: 1920 };
+  const screens = [main.bounds, side.bounds];
+  assert.deepEqual(screensIn([side, main], main, all), screens);
+  for (const [displays, shared] of [
+    [[main], all],
+    [[main, side], { ...all, positioned: true }],
+    [[main, side], { ...all, width: 3600 }],
+    [[main, side], null],
+  ])
+    assert.equal(screensIn(displays, main, shared), null);
+  let x = 100;
+  const fake = helper({
+    see: ({ id, op, ...monitor }, child) => child.say({ id, monitor }),
+    focus: ({ id }, child) =>
+      child.say({
+        id,
+        window: x === null ? null : "w",
+        // A window behind the bar or the desktop counts, the desktop doesn't.
+        frame: x === null ? null : { x: 0, y: 232, width: 2560, height: 1440 },
+        behind: x === null ? null : { x, y: 300, width: 800, height: 600 },
+      }),
+  });
+  const driver = gnome({ spawn: fake.spawn });
+  driver.portal.split = () => screens;
+  await driver.open();
+  assert.deepEqual(await driver.monitor(), main.bounds);
+  assert.equal(await driver.follow(), false);
+  x = 2700;
+  assert.equal(await driver.follow(), true);
+  assert.deepEqual(await driver.monitor(), side.bounds);
+  x = null;
+  assert.equal(await driver.follow(), false);
+  assert.deepEqual(await driver.monitor(), side.bounds);
+  driver.close();
 });
 
 test("share once, remember the permission and reuse the session", async () => {
