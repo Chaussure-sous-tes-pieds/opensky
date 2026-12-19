@@ -76,6 +76,7 @@ function chord(value) {
     .split("+")
     .map((s) => s.trim());
   const key = parts.pop();
+  if (key === "meta" && !parts.length) return { mods: [], key: "Super_L" };
   if (
     parts.length > 4 ||
     parts.some((k) => !Object.hasOwn(modifiers, k)) ||

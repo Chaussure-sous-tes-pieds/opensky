@@ -137,6 +137,7 @@ class ChatCompletions {
       const seen = new Set();
       const limit = this.constructor.turns ?? 20;
       let refused = 0;
+      let note = "";
       for (let i = 0; i < limit; i++) {
         this.arm();
         if (!dialogue) {
@@ -147,13 +148,17 @@ class ChatCompletions {
           if (turn.signal.aborted) return;
           const content = [
             i
-              ? { type: "text", text: "Updated screen after your actions." }
+              ? {
+                  type: "text",
+                  text: note || "Updated screen after your actions.",
+                }
               : prompt,
             ...(hint ? [{ type: "text", text: hint }] : []),
             { type: "image_url", image_url: { url } },
           ];
           messages.push({ role: "user", content });
         }
+        note = "";
         this.status("Thinking…");
         const requestSignal = AbortSignal.any([
           turn.signal,
@@ -192,8 +197,16 @@ class ChatCompletions {
         if (turn.signal.aborted) return;
         if (!message) throw Error("No response from " + label + ".");
         if (!message.tool_calls?.length) {
-          if (typeof message.content !== "string" || !message.content.trim())
-            throw Error("No answer from this model.");
+          if (typeof message.content !== "string" || !message.content.trim()) {
+            // Some local models leave the call in their reasoning. Nothing ran,
+            // so ask again. What they wrote there is never carried out.
+            if (!this.constructor.forgiving || dialogue || ++refused > 3)
+              throw Error("No answer from this model.");
+            messages.at(-1).content.splice(1);
+            note =
+              "Your last reply was empty. Use the tool for the next steps, or answer in text if the task is complete.";
+            continue;
+          }
           this.history = [
             ...this.history,
             { role: "user", content: text || "Previous spoken request" },

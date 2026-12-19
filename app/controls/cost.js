@@ -150,7 +150,7 @@ function named(name) {
 
 // Matched against a Mac bundle ID or a Windows program name.
 const terminals =
-  /terminal|iterm|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby|rio\b|^(?:cmd|powershell|pwsh|conhost|wsl|bash|putty|mintty|openconsole)(?:\.exe)?$|vscode|^code(?: - insiders)?(?:\.exe)?$|cursor|todesktop|windsurf|vscodium|zed|jetbrains|idea64|pycharm|webstorm|konsole|yakuake|xterm|terminator|tilix|ptyxis|gnome\.console|^foot$/i;
+  /terminal|iterm|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby|rio\b|^(?:cmd|powershell|pwsh|conhost|wsl|bash|putty|mintty|openconsole)(?:\.exe)?$|vscode|^code(?: - insiders)?(?:\.exe)?$|cursor|todesktop|windsurf|vscodium|zed|jetbrains|idea64|pycharm|webstorm|konsole|yakuake|xterm|terminator|tilix|ptyxis|gnome\.console|^foot$|krunner|plasmashell/i;
 const messengers =
   /mobilesms|whatsapp|telegram|signal|slack|discord|teams|messenger|wechat|xinwechat|line\b|kakao|viber|skype|zoom|lark|feishu|dingtalk|vesktop|equibop|^element|im\.riot|neochat/i;
 const mail =
@@ -173,7 +173,10 @@ function submits(step, app) {
 function key(step, app, platform) {
   const chord = step.text.toLowerCase();
   if (chord === "enter" || chord === "space") return submits(step, app);
-  if (chord === "shift+enter") return null;
+  // The menu of a Linux desktop. Enter in it is reviewed like a terminal,
+  // because it also runs commands.
+  if (chord === "shift+enter" || (chord === "meta" && platform === "linux"))
+    return null;
   if (/\+enter$/.test(chord)) return "send";
   if (/(?:^|\+)(?:delete|backspace)$/.test(chord)) {
     if (chord === "backspace") return null;

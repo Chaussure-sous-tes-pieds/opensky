@@ -54,8 +54,10 @@ const chordPattern =
   "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown" +
   // Only the Linux portal driver has function keys.
   (process.platform === "linux" ? "|f(?:[1-9]|1[0-2])" : "") +
-  ")";
-const chordOnly = new RegExp("^" + chordPattern + "$", "i");
+  ")" +
+  // Meta on its own opens the menu of a Linux desktop.
+  (process.platform === "linux" ? "|meta" : "");
+const chordOnly = new RegExp("^(?:" + chordPattern + ")$", "i");
 // Models and people spell the same keys many ways. Map every alias onto a
 // canonical chord the drivers and chordPattern already accept.
 const aliasKeys = {
@@ -316,6 +318,8 @@ const tool = {
 };
 // Small models put the right value in a nearly right place. Only rename what
 // can mean one thing. validate() still decides what may run.
+// The text editor has another name on every desktop.
+const generic = /^\s*(?:text ?editor|gedit|kate|kwrite|mousepad|xed)\s*$/i;
 function repair(steps) {
   if (typeof steps === "string") {
     const read = (text) => {
@@ -333,6 +337,10 @@ function repair(steps) {
   return steps.map((step) => {
     if (!step || typeof step !== "object") return step;
     const s = { ...step };
+    if (s.action === "key") s.action = "press";
+    if (Array.isArray(s.x) && s.x.length === 2 && s.y == null) [s.x, s.y] = s.x;
+    if (s.action === "open" && generic.test(s.text ?? "") && !findApp(s.text))
+      s.text = "textedit";
     if (s.action === "press" && s.text == null) {
       const keys = s.key ?? s.keys ?? s.shortcut;
       if (keys != null) s.text = Array.isArray(keys) ? keys.join("+") : keys;

@@ -45,6 +45,21 @@ test("near misses are repaired, wrong calls still fail", () => {
   ])
     assert.throws(() => validate(repair(bad)));
 });
+test("Meta alone, a pair of coordinates and a generic editor are understood", () => {
+  assert.deepEqual(chord("meta"), { mods: [], key: "Super_L" });
+  const [press, click] = validate(
+    repair([
+      { action: "key", text: "Super" },
+      { action: "click", x: [539, 351] },
+    ]),
+  );
+  assert.deepEqual([press.action, press.text], ["press", "meta"]);
+  assert.deepEqual([click.x, click.y], [539, 351]);
+  for (const bad of ["ctrl", "meta+meta", "metal"])
+    assert.throws(() => validate([{ action: "press", text: bad }]));
+  // The menu's own name wins, so accept either answer.
+  validate(repair([{ action: "open", text: "Text Editor" }]));
+});
 test("function keys use X11 names", () => {
   assert.deepEqual(chord("alt+f4"), { mods: ["alt"], key: "F4" });
   assert.throws(() => chord("f13"));
@@ -130,7 +145,49 @@ test("Enter runs a command in Konsole, and Delete removes files in Dolphin", () 
       { app: { id }, platform: "linux" },
     );
   assert.equal(press("enter", "org.kde.konsole"), "run");
+  assert.equal(press("enter", "org.kde.plasmashell"), "run");
+  assert.equal(press("enter", "org.kde.krunner"), "run");
+  assert.equal(press("meta", "firefox"), null);
   assert.equal(press("enter", "firefox"), null);
   assert.equal(press("delete", "org.kde.dolphin"), "delete");
   assert.equal(press("delete", "org.kde.kwrite"), null);
+});
+
+test("an empty reply is asked again, and steps inside reasoning never run", async () => {
+  const { CustomGateway } = require("../app/vercel");
+  const answers = [
+    { content: "", reasoning_content: '<tool_call>[{"action":"click"}]' },
+    { content: "It is Friday." },
+  ];
+  const sent = [];
+  const run = async (replies) => {
+    const events = [];
+    await new CustomGateway(
+      "sample",
+      {
+        baseUrl: "http://127.0.0.1:9/v1",
+        model: "vision",
+        preferences: "",
+        arm() {},
+        cancel() {},
+        status() {},
+        frame: async () => "image",
+        act: assert.fail,
+        done: (text) => events.push(text),
+        error: (text) => events.push({ error: text }),
+      },
+      async (_, init) => {
+        sent.push(JSON.parse(init.body));
+        return Response.json({ choices: [{ message: replies.shift() }] });
+      },
+    ).ask("What day does the calendar on screen show?");
+    return events;
+  };
+  assert.deepEqual(await run(answers), ["It is Friday."]);
+  assert.equal(sent.length, 2);
+  const empty = () => ({ content: "" });
+  assert.deepEqual(await run([empty(), empty(), empty(), empty(), empty()]), [
+    { error: "No answer from this model." },
+  ]);
+  assert.equal(sent.length, 6);
 });
