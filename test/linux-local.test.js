@@ -93,3 +93,44 @@ test("typing compares only the window that Plasma names", async () => {
     /target changed/,
   );
 });
+
+test("a click on Pay asks even when the AI calls it harmless", () => {
+  const { cost } = require("../app/controls/cost");
+  const { wordsAt } = require("../app/controls/seen-text");
+  const click = { action: "click", effect: "none", x: 5, y: 5 };
+  for (const [words, kind] of [
+    [["Payer maintenant"], "pay"],
+    [["", "Passer la commande"], "pay"],
+    [["Rechercher"], null],
+    [[], null],
+    [undefined, null],
+    // Nobody could read it.
+    [null, "unknown"],
+  ])
+    assert.equal(cost(click, { words }), kind);
+  const word = (text, left, right, flags = 0) => ({
+    text,
+    flags,
+    rect: { left, right, top: 10, bottom: 30 },
+  });
+  const row = [
+    word("Annuler", 0, 80),
+    word("Payer", 200, 260),
+    word("12 €", 268, 300, 2),
+  ];
+  assert.equal(wordsAt(row, { x: 230, y: 20 }), "Payer 12 €");
+  assert.equal(wordsAt(row, { x: 40, y: 20 }), "Annuler");
+  assert.equal(wordsAt(row, { x: 230, y: 90 }), "");
+});
+test("Enter runs a command in Konsole, and Delete removes files in Dolphin", () => {
+  const { cost } = require("../app/controls/cost");
+  const press = (text, id) =>
+    cost(
+      { action: "press", effect: "none", text },
+      { app: { id }, platform: "linux" },
+    );
+  assert.equal(press("enter", "org.kde.konsole"), "run");
+  assert.equal(press("enter", "firefox"), null);
+  assert.equal(press("delete", "org.kde.dolphin"), "delete");
+  assert.equal(press("delete", "org.kde.kwrite"), null);
+});

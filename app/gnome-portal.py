@@ -346,7 +346,7 @@ class PlasmaWindow:
 function tell() {
   const w = workspace.activeWindow, g = w && w.frameGeometry;
   callDBus(%s, "/Window", "app.opensky.Window", "Active", JSON.stringify(
-    w ? { id: String(w.internalId), pid: w.pid,
+    w ? { id: String(w.internalId), pid: w.pid, app: String(w.desktopFileName || w.resourceClass),
           x: g.x, y: g.y, width: g.width, height: g.height } : null));
 }
 function watch(w) {
@@ -780,6 +780,7 @@ class Desktop:
             return {"window": None}
         return {
             "window": window["id"],
+            "app": window["app"],
             "frame": {k: window[k] for k in ("x", "y", "width", "height")},
         }
 

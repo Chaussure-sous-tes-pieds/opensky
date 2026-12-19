@@ -107,6 +107,7 @@ const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
 const { pointTarget } = require("./controls/map");
 const { closeLabelWorker } = require("./pointing");
+const { textAt } = require("./controls/seen-text");
 const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
 const {
   approve,
@@ -325,7 +326,8 @@ const guard = new Guard({
   showLabel: mark,
   read: () => media("frame"),
   desktopFocus: driver.keyWindow,
-  front: frontApp,
+  textAt: driver.keyWindow && textAt,
+  front: driver.frontApp ?? frontApp,
   approve: async (proposal) => {
     let keyboard = false,
       clicked = false,

@@ -268,6 +268,7 @@ class Portal {
 
 function gnome(options) {
   const portal = new Portal(options);
+  let front = null;
   return {
     gnome: true,
     portal,
@@ -287,10 +288,14 @@ function gnome(options) {
       portal.touched = active;
       return { x, y };
     },
+    // The app of that window, as of the last time anyone asked.
+    frontApp: () => front,
     // The window that gets the keys, and where. Null if the desktop can't say.
     async keyWindow() {
       if (!portal.bounds) return null;
-      const { window, frame } = await portal.call("focus");
+      const { window, frame, app } = await portal.call("focus");
+      // Opensky’s own question can be in front. It isn’t the app being used.
+      if (window) front = app ? { id: app, name: app.split(".").at(-1) } : null;
       return window ? { window, frame, bounds: portal.bounds } : null;
     },
     async monitor() {

@@ -140,6 +140,7 @@ class Guard {
     strokes = () => null,
     inFront = () => null,
     desktopFocus = null,
+    textAt = null,
   }) {
     Object.assign(this, {
       access,
@@ -155,6 +156,7 @@ class Guard {
       strokes,
       inFront,
       desktopFocus,
+      textAt,
     });
     this.reset();
   }
@@ -410,13 +412,20 @@ class Guard {
     // A saved sequence can outlive the connection for which someone
     // reduced model prompts. Always review its sensitive steps.
     const app = review ? this.front() : null;
-    const kind = review ? cost(step, { item, app }) : null;
+    // Plasma doesn’t name buttons, so a click on “Pay” that the AI didn’t
+    // declare would go unnoticed. Read the words in the picture instead.
+    const words =
+      review && click && !item && this.textAt && this.reviewMode() !== "never"
+        ? await this.textAt(frame, step, signal)
+        : undefined;
+    signal.throwIfAborted();
+    const kind = review ? cost(step, { item, app, words }) : null;
     // Clicking Allow, or pressing its shortcut, is the person's doing too, but
     // it changes nothing else.
     let allowed;
     if (review && (requireReview || this.asks(step, item, kind))) {
       const typed = this.typed;
-      const words = await this.written(app, item);
+      const written = await this.written(app, item);
       signal.throwIfAborted();
       const proposal = {
         step,
@@ -425,7 +434,7 @@ class Guard {
         signal,
         kind,
         app,
-        words,
+        words: written,
         hand: needsHand(step, kind, item),
       };
       const answer = await this.approve(proposal);
@@ -438,7 +447,7 @@ class Guard {
       // The question was about this app. Never answer it in another one.
       if (app && this.front()?.id !== app.id) stale();
       // It also quoted words from one window, so the key must go to that one.
-      if (words && !(await this.inWindow(await typed.window, item))) stale();
+      if (written && !(await this.inWindow(await typed.window, item))) stale();
       signal.throwIfAborted();
     }
     // A target must still look as it did in the proposal after confirmation.

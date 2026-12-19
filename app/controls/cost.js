@@ -28,6 +28,8 @@ const latin = {
     "payer",
     "acheter",
     "commander",
+    "(?:passer|valider|confirmer) (?:la |ma |votre )?commande",
+    "(?:valider|confirmer) (?:l.|mon |votre |le )?(?:achat|paiement)",
     "bezahlen",
     "kaufen",
     "kostenpflichtig",
@@ -59,6 +61,7 @@ const latin = {
     "borrar",
     "supprimer",
     "effacer",
+    "corbeille",
     "löschen",
     "entfernen",
     "excluir",
@@ -95,7 +98,15 @@ const latin = {
     "опубликовать",
     "wyślij",
   ],
-  move: ["move", "rename", "new folder with selection", "replace"],
+  move: [
+    "move",
+    "rename",
+    "new folder with selection",
+    "replace",
+    "d[ée]placer",
+    "renommer",
+    "remplacer",
+  ],
   agree: [
     "allow",
     "authori[sz]e",
@@ -106,6 +117,9 @@ const latin = {
     "deploy",
     "merge",
     "i agree",
+    "installer",
+    "autoriser",
+    "approuver",
   ],
 };
 const unspaced = {
@@ -136,11 +150,13 @@ function named(name) {
 
 // Matched against a Mac bundle ID or a Windows program name.
 const terminals =
-  /terminal|iterm|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby|rio\b|^(?:cmd|powershell|pwsh|conhost|wsl|bash|putty|mintty|openconsole)(?:\.exe)?$|vscode|^code(?: - insiders)?(?:\.exe)?$|cursor|todesktop|windsurf|vscodium|zed|jetbrains|idea64|pycharm|webstorm/i;
+  /terminal|iterm|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby|rio\b|^(?:cmd|powershell|pwsh|conhost|wsl|bash|putty|mintty|openconsole)(?:\.exe)?$|vscode|^code(?: - insiders)?(?:\.exe)?$|cursor|todesktop|windsurf|vscodium|zed|jetbrains|idea64|pycharm|webstorm|konsole|yakuake|xterm|terminator|tilix|ptyxis|gnome\.console|^foot$/i;
 const messengers =
-  /mobilesms|whatsapp|telegram|signal|slack|discord|teams|messenger|wechat|xinwechat|line\b|kakao|viber|skype|zoom|lark|feishu|dingtalk/i;
-const mail = /apple\.mail|outlook|thunderbird|spark|airmail|olk(?:\.exe)?$/i;
-const files = /apple\.finder|^explorer(?:\.exe)?$/i;
+  /mobilesms|whatsapp|telegram|signal|slack|discord|teams|messenger|wechat|xinwechat|line\b|kakao|viber|skype|zoom|lark|feishu|dingtalk|vesktop|equibop|^element|im\.riot|neochat/i;
+const mail =
+  /apple\.mail|outlook|thunderbird|spark|airmail|kmail|olk(?:\.exe)?$/i;
+const files =
+  /apple\.finder|^explorer(?:\.exe)?$|dolphin|nautilus|\bnemo\b|thunar|pcmanfm|krusader|konqueror/i;
 
 const editing =
   /^(?:shift\+)?(?:tab|escape|left|right|up|down|home|end|pageup|pagedown|backspace|[a-z0-9,./=[\]-])$/i;
@@ -180,16 +196,21 @@ function key(step, app, platform) {
 }
 
 // Returns why this step could cost something, or null if it couldn't.
-function cost(step, { item, app, platform = process.platform } = {}) {
+// `words` are what the picture shows under a click on a desktop that doesn’t
+// name its buttons. Null means nobody could read them.
+function cost(step, { item, app, words, platform = process.platform } = {}) {
   const found = [];
   const { action } = step;
   if (action === "record") found.push("record");
   if (declared.includes(step.effect)) found.push(step.effect);
   if (action === "click" || action === "double_click") {
-    const kind = named(item?.name);
-    if (kind) found.push(kind);
+    const kinds = (item ? [item.name] : (words ?? []))
+      .map(named)
+      .filter(Boolean);
+    if (kinds.length) found.push(...kinds);
     // Nothing on this computer or in the request says what this click does.
-    else if (!item && step.effect !== "none") found.push("unknown");
+    else if (!item && (step.effect !== "none" || words === null))
+      found.push("unknown");
   }
   if (action === "press") found.push(key(step, app, platform));
   if (action === "type" && /[\r\n]/.test(step.text))
