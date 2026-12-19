@@ -449,7 +449,7 @@ assert run([(1.2, "mouse"), (1.23, "frame")]) is None
 assert run([(1.1, "settle"), (1.15, "key")]) is None
 assert run([(1.09, "key"), (1.1, "reviewed")]) is None
 assert 1.15 < run([(1.1, "reviewed"), (1.15, "key")]) < 1.35
-assert portal.layout_keys("us")["A"] == (65, 30)
+assert portal.layout_keys("us")["A"] == (65, 30, 1)
 assert "A" not in portal.layout_keys("ir") and "س" in portal.layout_keys("ir")
 `;
   const file = path.join(__dirname, "../app/gnome-portal.py");

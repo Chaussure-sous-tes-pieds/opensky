@@ -193,6 +193,13 @@ class PlasmaTest(unittest.TestCase):
             self.assertEqual(self.keyboard(layouts, 3).plasma_layout(), "us")
         self.assertIsNone(self.keyboard(layouts, 0).settings)
 
+    def test_numbers_use_the_real_key(self):
+        keyboard = self.keyboard([("fr", "", "French")], 0)
+        keyboard.layouts["fr"] = {"1": (0x31, 2, 1), "&": (0x26, 2, 0), "a": (0x61, 16, 0)}
+        self.assertEqual(keyboard.text("1&a"), [(2, 1), (2, 0), 0x61])
+        self.assertEqual(keyboard.shortcut("1"), (2, True))
+        self.assertEqual(keyboard.shortcut("a"), (0x61, False))
+
     def idle(self, **state):
         idle = object.__new__(portal["PlasmaIdle"])
         idle.idle_since, idle.input_at = None, 0.0

@@ -1147,7 +1147,11 @@ function listeningTip() {
     : tr("Opensky · Listening");
 }
 function finish(message, kind = "done") {
-  if (guard.unverified || guard.unverifiedClick) {
+  const unsureNow = guard.unverified || guard.unverifiedClick;
+  if (unsureNow && !guard.lost && kind === "reply") {
+    // Keep the answer, and say what isn’t sure.
+    message += "\n\n" + unsure(tr).text;
+  } else if (unsureNow) {
     kind = "notice";
     // It held the rest back, because the keys would have gone somewhere else.
     message = guard.lost
@@ -1260,8 +1264,10 @@ async function takeMedia(kind, arg) {
         })
         .toDataURL();
     }
-    if (Math.max(width, height) > 1440)
-      img = img.resize(width >= height ? { width: 1440 } : { height: 1440 });
+    // Small text gets lost in a small picture. Your own model reads more.
+    const side = provider() === "custom" ? 2560 : 1440;
+    if (Math.max(width, height) > side)
+      img = img.resize(width >= height ? { width: side } : { height: side });
     return "data:image/jpeg;base64," + img.toJPEG(78).toString("base64");
   }
   return new Promise((resolve, reject) => {
@@ -1681,6 +1687,9 @@ async function execute(steps, localOnly, resolveStep) {
           await check();
         }
         await clicking(last);
+        // Plasma confirmed where the pointer was, right before the click. A box
+        // that already had the keyboard doesn’t change when it’s clicked.
+        arrived = !!(await driver.keyWindow?.());
       }
       if (a === "scroll") {
         await check();

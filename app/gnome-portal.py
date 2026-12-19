@@ -72,7 +72,8 @@ def layout_keys(layout, variant=""):
     found = {}
     if keymap:
         first = xkb.xkb_keymap_min_keycode(keymap)
-        last = xkb.xkb_keymap_max_keycode(keymap)
+        # Remote controls have number keys above 255 that browsers ignore.
+        last = min(xkb.xkb_keymap_max_keycode(keymap), 255)
         symbols = ctypes.POINTER(number)()
         for level in (0, 1):
             for code in range(first, last + 1):
@@ -84,7 +85,9 @@ def layout_keys(layout, variant=""):
                     # Keypad keys type the same characters. Skip them.
                     if character >= 0x20 and not 0xFF80 <= symbols[0] <= 0xFFBD:
                         # Linux keycodes are XKB keycodes minus 8.
-                        found.setdefault(chr(character), (symbols[0], code - 8))
+                        found.setdefault(
+                            chr(character), (symbols[0], code - 8, level)
+                        )
         xkb.xkb_keymap_unref(keymap)
     xkb.xkb_context_unref(context)
     return found
@@ -161,6 +164,10 @@ class Keyboard:
         for char in value:
             if char in CONTROL:
                 codes.append(CONTROL[char])
+            elif char in keys and self.settings is None and not char.isalpha():
+                # On a French keyboard, KWin picks such a remote control key for
+                # a number. Press the real key, with Shift if it needs that.
+                codes.append(keys[char][1:])
             elif char in keys:
                 codes.append(keys[char][0])
             elif ord(char) < 0x20 or ord(char) == 0x7F:
@@ -173,6 +180,8 @@ class Keyboard:
         """Return a key symbol, or a keycode if the layout has no such letter."""
         keys = self.active()
         if char in keys:
+            if self.settings is None and char.isdigit():
+                return keys[char][1], True
             return keys[char][0], False
         # Apps match Ctrl + C by position when the layout has no Latin letters.
         return self.layout("us")[char][1], True
@@ -891,8 +900,12 @@ class Desktop:
         if codes is None:
             raise ValueError("The active keyboard layout can't type this text.")
         for code in codes:
-            self.key(code, 1)
-            self.key(code, 0)
+            if isinstance(code, tuple):
+                position, shift = code
+                keys = [(SHIFT, False)] if shift else []
+                self.chord([*keys, (position, True)])
+            else:
+                self.chord([(code, False)])
 
     def paste(self, _message):
         # Terminals don't paste with Ctrl + V. This works in both.
