@@ -3,6 +3,7 @@ const { Speech, noTranscript } = require("./speech");
 const { readMessage, IncompleteResponseError } = require("./chat-stream");
 const { instructions } = require("./realtime");
 const { tool, validate, repair, LocalCommands } = require("./commands");
+const { setTimeout: wait } = require("node:timers/promises");
 
 // This check only adds a hint to the displayed answer. Some gateways leave
 // a closing tool tag and an extra brace after the JSON. Never dispatch it.
@@ -243,15 +244,23 @@ class ChatCompletions {
         } catch (e) {
           if (turn.signal.aborted) return;
           const harmless =
-            e.harmless || /^Invalid tool arguments/.test(e.message);
+            e.harmless || e.unsent || /^Invalid tool arguments/.test(e.message);
           if (!this.constructor.forgiving || !harmless || ++refused > 3)
             throw e;
+          // The app may still be drawing. Nothing is sent meanwhile.
+          if (e.unsent) await wait(700);
+          if (turn.signal.aborted) return;
           // It never ran, so the same ID is not a repeat.
           seen.delete(call.id);
-          result =
-            "Error: " +
-            e.message +
-            ". This step did not run. Use steps as a JSON array of 1 to 8 steps, each with action and effect. press takes the shortcut in text. Look at the new image and try again.";
+          result = e.unsent
+            ? `Step ${(e.done ?? 0) + 1} was not sent${e.done ? `, steps 1 to ${e.done} were` : ""}. ` +
+              (/no visible/.test(e.message)
+                ? "The same click just had no visible effect. Try another way."
+                : e.detail || "The screen changed since your last picture.") +
+              " Look at the new image and continue from there."
+            : "Error: " +
+              e.message +
+              ". This step did not run. Use steps as a JSON array of 1 to 8 steps, each with action and effect. press takes the shortcut in text. Look at the new image and try again.";
         }
         if (turn.signal.aborted) return;
         messages.at(-1).content.splice(1);

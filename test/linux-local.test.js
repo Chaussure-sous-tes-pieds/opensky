@@ -43,3 +43,47 @@ test("function keys use X11 names", () => {
   assert.deepEqual(chord("alt+f4"), { mods: ["alt"], key: "F4" });
   assert.throws(() => chord("f13"));
 });
+
+test("typing compares only the window that Plasma names", async () => {
+  const { Guard } = require("../app/controls/guard");
+  const bounds = { x: 0, y: 0, width: 1000, height: 1000 };
+  let at = { window: "a", frame: { x: 100, y: 100, width: 300, height: 300 } };
+  const areas = [];
+  const guard = new Guard({
+    access: { close() {}, run: async () => null, focus: () => null },
+    bounds: () => null,
+    read: async () => "now",
+    reviewMode: () => "never",
+    approve: async () => true,
+    delay: async () => {},
+    desktopFocus: async () => ({ ...at, bounds }),
+    patchMatches: (_a, _b, _s, area) => {
+      areas.push(area);
+      return !!area;
+    },
+  });
+  const look = async () => {
+    guard.reset();
+    guard.saw("then", {});
+    await guard.observe("then");
+  };
+  const type = { action: "type", text: "x" };
+  await look();
+  await guard.before(type, async () => {});
+  assert.deepEqual(areas.at(-1), { x: 100, y: 100, w: 300, h: 300 });
+
+  await look();
+  await guard.observation.focus;
+  at = { ...at, window: "b" };
+  await assert.rejects(
+    guard.before(type, async () => {}),
+    { unsent: true },
+  );
+
+  at = { window: "a", frame: { x: 1200, y: 0, width: 300, height: 300 } };
+  await look();
+  await assert.rejects(
+    guard.before(type, async () => {}),
+    /target changed/,
+  );
+});

@@ -287,6 +287,12 @@ function gnome(options) {
       portal.touched = active;
       return { x, y };
     },
+    // The window that gets the keys, and where. Null if the desktop can't say.
+    async keyWindow() {
+      if (!portal.bounds) return null;
+      const { window, frame } = await portal.call("focus");
+      return window ? { window, frame, bounds: portal.bounds } : null;
+    },
     async monitor() {
       await portal.resume();
       return portal.bounds;

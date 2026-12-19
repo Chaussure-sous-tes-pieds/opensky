@@ -11,6 +11,7 @@ import ctypes
 import json
 import os
 import sys
+import tempfile
 import time
 
 import gi
@@ -322,6 +323,76 @@ class PlasmaIdle:
         return now - latest
 
 
+class PlasmaWindow:
+    """KWin says which window gets the keys and where it is, never its title.
+
+    It tells this process only, and only while a session is open."""
+
+    NAME = "opensky-window"
+    KWIN = "org.kde.KWin"
+    XML = """<node><interface name="app.opensky.Window">
+      <method name="Active"><arg type="s" direction="in"/></method>
+    </interface></node>"""
+    SCRIPT = """
+function tell() {
+  const w = workspace.activeWindow, g = w && w.frameGeometry;
+  callDBus(%s, "/Window", "app.opensky.Window", "Active", JSON.stringify(
+    w ? { id: String(w.internalId), pid: w.pid,
+          x: g.x, y: g.y, width: g.width, height: g.height } : null));
+}
+function watch(w) {
+  w.frameGeometryChanged.connect(() => {
+    if (workspace.activeWindow === w) tell();
+  });
+}
+workspace.windowList().forEach(watch);
+workspace.windowAdded.connect(watch);
+workspace.windowActivated.connect(tell);
+tell();
+"""
+
+    def __init__(self, bus):
+        self.bus, self.active = bus, None
+        self.owner = bus.call_sync(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            V("(s)", (self.KWIN,)),
+            None,
+            0,
+            1000,
+            None,
+        ).unpack()[0]
+        interface = Gio.DBusNodeInfo.new_for_xml(self.XML).interfaces[0]
+        self.object = bus.register_object("/Window", interface, self.told, None, None)
+        self.unload()
+        file = tempfile.NamedTemporaryFile("w", suffix=".js", delete=False)
+        try:
+            with file:
+                file.write(self.SCRIPT % json.dumps(bus.get_unique_name()))
+            number = self.scripting("loadScript", V("(ss)", (file.name, self.NAME)))
+            self.kwin("/Scripting/Script%d" % number, "org.kde.kwin.Script", "run")
+        finally:
+            os.unlink(file.name)
+
+    def kwin(self, path, interface, method, args=None):
+        return self.bus.call_sync(
+            self.KWIN, path, interface, method, args, None, 0, 1000, None
+        ).unpack()
+
+    def scripting(self, method, args):
+        return self.kwin("/Scripting", "org.kde.kwin.Scripting", method, args)[0]
+
+    def unload(self):
+        self.scripting("unloadScript", V("(s)", (self.NAME,)))
+
+    def told(self, _bus, sender, _path, _interface, _method, params, invocation):
+        if sender == self.owner:
+            self.active = json.loads(params.unpack()[0])
+        invocation.return_value(None)
+
+
 class Activity:
     """Tell the person's input apart from ours.
 
@@ -364,14 +435,22 @@ class Activity:
 
 
 class Desktop:
+    # When a frame last came without the pointer.
+    hidden = 0
+
     def __init__(self, loop, emit):
         self.loop = loop
         self.emit = emit
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.activity = Activity()
         self.keyboard = Keyboard(self.bus)
-        self.plasma_idle = None
+        self.plasma_idle = self.window = None
         if plasma():
+            try:
+                self.window = PlasmaWindow(self.bus)
+            except (GLib.Error, OSError) as error:
+                # Then the whole screen has to look the same before typing.
+                print("No active window from Plasma:", describe(error), file=sys.stderr)
             try:
                 self.plasma_idle = PlasmaIdle()
                 GLib.io_add_watch(
@@ -593,6 +672,8 @@ class Desktop:
         if data.get_size():
             self.sample = sample
         meta = GstVideo.buffer_get_video_region_of_interest_meta_id(data, 0)
+        if not meta:
+            self.hidden = received
         if meta:
             self.observed = received
             caps = sample.get_caps().get_structure(0)
@@ -683,13 +764,21 @@ class Desktop:
             "active": self.activity.active(now),
         }
 
+    def focus(self, _message):
+        window = self.window and self.window.active
+        # Opensky's own bar never gets keys from Opensky.
+        if not window or window["pid"] == os.getppid():
+            return {"window": None}
+        return {
+            "window": window["id"],
+            "frame": {k: window[k] for k in ("x", "y", "width", "height")},
+        }
+
     def settle(self, message):
         # After a review, only discard input up to the approval itself.
         self.activity.settle(time.monotonic(), 0 if message.get("reviewed") else 0.3)
 
-    def move(self, message):
-        x, y = message["x"], message["y"]
-        self.target = (x, y)
+    def point(self, x, y):
         self.notify(
             "NotifyPointerMotionAbsolute",
             "(oa{sv}udd)",
@@ -697,6 +786,11 @@ class Desktop:
             float(x - self.origin[0]),
             float(y - self.origin[1]),
         )
+
+    def move(self, message):
+        x, y = message["x"], message["y"]
+        self.target = (x, y)
+        self.point(x, y)
         self.requested = time.monotonic()
 
     def confirmed(self, target):
@@ -710,15 +804,39 @@ class Desktop:
     def after_move(self, message, done, fail):
         self.move(message)
         target = self.target
-        deadline = self.requested + 0.35
+        started = self.requested
+        deadline = started + 0.35
+        here = self.cursor and tuple(round(v) for v in self.cursor) == target
+        again = started + (0.04 if here else 0.2)
+        limit = started + 4
+        aside = False
 
         def check():
+            nonlocal deadline, again, aside
             if self.stopping:
                 return False
             if self.confirmed(target):
                 done()
                 return False
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            # Plasma hides the real pointer while it shows a large one, such as
+            # after quick movements, and tells its place again a moment later.
+            # Nothing may change on the screen meanwhile, so no frame has to come.
+            if self.hidden > self.observed and plasma():
+                deadline = now + 0.35
+            # Plasma says nothing about a pointer that is already there while
+            # the screen stays still. Go one pixel aside and come back.
+            if now >= again and plasma() and not self.activity.active(now):
+                aside = not aside
+                again = now + (0.06 if aside else 0.4)
+                if aside:
+                    deadline = now + 0.35
+                    x, y = target
+                    left = x > self.origin[0] + self.size[0] / 2
+                    self.point(x - 1 if left else x + 1, y)
+                else:
+                    self.move(message)
+            if now >= min(deadline, limit):
                 fail("Paused. GNOME could not confirm the pointer position.")
                 return False
             return True
@@ -784,6 +902,7 @@ class Desktop:
 COMMANDS = (
     "frame",
     "pointer",
+    "focus",
     "settle",
     "move",
     "click",
@@ -865,6 +984,11 @@ def main():
     # Until this arrives, nothing has contacted GNOME and it's safe to kill us.
     emit({"event": "ready"})
     loop.run()
+    if desktop.window:
+        try:
+            desktop.window.unload()
+        except GLib.Error:
+            pass
     if desktop.pipeline:
         desktop.pipeline.set_state(Gst.State.NULL)
 

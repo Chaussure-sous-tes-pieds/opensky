@@ -1,4 +1,5 @@
 """Exercise the actual portal callbacks without a desktop session or physical input."""
+import os
 import runpy
 import tempfile
 import unittest
@@ -62,6 +63,9 @@ class PointerTest(unittest.TestCase):
         clock = patch("time.monotonic", side_effect=lambda: self.time)
         clock.start()
         self.addCleanup(clock.stop)
+        desktop = patch.dict(os.environ, XDG_CURRENT_DESKTOP="GNOME")
+        desktop.start()
+        self.addCleanup(desktop.stop)
         d.after_move(self.request, self.done, self.fail)
         self.check = portal["GLib"].timeout_add.call_args.args[1]
         d.notify.reset_mock()
@@ -92,6 +96,41 @@ class PointerTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.desktop.click(self.request)
         self.desktop.notify.assert_not_called()
+
+    def test_plasma_hides_the_pointer_for_a_moment(self):
+        os.environ["XDG_CURRENT_DESKTOP"] = "KDE"
+        for self.time in (2.1, 2.4, 2.7):
+            self.sample(None, self.time)
+            self.assertTrue(self.check())
+        self.time = 2.9
+        self.sample(320, 2.9)
+        self.assertFalse(self.check())
+        self.done.assert_called_once()
+        self.fail.assert_not_called()
+
+    def test_plasma_never_shows_the_pointer(self):
+        os.environ["XDG_CURRENT_DESKTOP"] = "KDE"
+        for self.time in (2.3, 2.6, 2.9, 3.2, 4.0, 5.0, 5.6, 5.9):
+            self.sample(None, self.time)
+            self.assertTrue(self.check())
+        self.time = 6.01
+        self.assertFalse(self.check())
+        self.fail.assert_called_once()
+
+    def test_plasma_is_silent_about_the_same_place(self):
+        os.environ["XDG_CURRENT_DESKTOP"] = "KDE"
+        self.time = 2.25
+        self.assertTrue(self.check())
+        self.assertEqual(self.desktop.notify.call_args.args[-2:], (321.0, 100.0))
+        self.sample(321, 2.28)
+        self.time = 2.32
+        self.assertTrue(self.check())
+        self.assertEqual(self.desktop.notify.call_args.args[-2:], (320.0, 100.0))
+        self.done.assert_not_called()
+        self.time = 2.36
+        self.sample(320, 2.36)
+        self.assertFalse(self.check())
+        self.done.assert_called_once()
 
     def test_moved_after_confirmation(self):
         self.sample(320, 2.1)

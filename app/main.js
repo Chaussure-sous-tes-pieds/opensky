@@ -324,6 +324,7 @@ const guard = new Guard({
   },
   showLabel: mark,
   read: () => media("frame"),
+  desktopFocus: driver.keyWindow,
   front: frontApp,
   approve: async (proposal) => {
     let keyboard = false,
@@ -1415,6 +1416,8 @@ async function runBatch(steps, localOnly, resolveStep) {
   countInput();
   try {
     return await execute(steps, localOnly, resolveStep);
+  } catch (e) {
+    throw e?.unsent ? Object.assign(e, { done: guard.done }) : e;
   } finally {
     if (executing === token) executing = undefined;
   }
@@ -1461,6 +1464,8 @@ async function execute(steps, localOnly, resolveStep) {
     return current;
   };
   for (const [index, step] of steps.entries()) {
+    // How many steps of this call are behind us, if one can’t be sent.
+    guard.done = index;
     let s = step;
     if (resolveStep) {
       await check();

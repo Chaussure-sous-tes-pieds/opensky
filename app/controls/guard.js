@@ -54,9 +54,13 @@ function repeats(attempt, retry) {
   );
 }
 const asClick = ({ x, y }) => ({ action: "click", x, y });
-const stale = () => {
-  throw Error("Paused · The target changed. Ask again.");
+// Thrown before the input goes out, so a fresh look at the screen is enough.
+// `detail` is for the AI.
+const unsent = (message, detail = "") => {
+  throw Object.assign(Error(message), { unsent: true, detail });
 };
+const stale = (detail) =>
+  unsent("Paused · The target changed. Ask again.", detail);
 
 // An answer this late may be about a control that wasn't chosen yet when the
 // picture was taken.
@@ -135,6 +139,7 @@ class Guard {
     clicks = () => null,
     strokes = () => null,
     inFront = () => null,
+    desktopFocus = null,
   }) {
     Object.assign(this, {
       access,
@@ -149,6 +154,7 @@ class Guard {
       clicks,
       strokes,
       inFront,
+      desktopFocus,
     });
     this.reset();
   }
@@ -235,8 +241,13 @@ class Guard {
   }
   // Who would get a key now. Only an opaque ID and a place, never a name or text.
   async focused() {
-    const bounds = this.access.focus && this.bounds();
     const hands = this.hands();
+    const desktop = this.desktopFocus && (await this.desktopFocus());
+    if (desktop) {
+      const { window, frame, bounds } = desktop;
+      return { window, ...hands, frame: place(frame, bounds), field: null };
+    }
+    const bounds = this.access.focus && this.bounds();
     const at = bounds && (await this.access.focus());
     if (!at) return null;
     const { window, field } = at;
@@ -372,7 +383,7 @@ class Guard {
     if (mutates(step)) {
       this.attempt = signature(step, item);
       if (repeats(this.attempt, this.retry))
-        throw Error("Paused · That action had no visible effect.");
+        unsent("Paused · That action had no visible effect.");
     }
     const review = needsReview(step, item);
     if (step.action === "move" && step.x != null && observation) {
@@ -454,6 +465,11 @@ class Guard {
         const touched = did("clicks", "click") || did("strokes", "keys");
         area = keyArea(seen, at, touched);
         if (area === false) stale();
+        // Plasma can open a window on a display that isn't shared.
+        if (this.desktopFocus && at?.frame && !overlap(at.frame, everything))
+          stale(
+            "The active window is on a display you can’t see. Click the window you need first.",
+          );
         this.aimed = at;
       }
       if (this.patchMatches(frame, now, step, area)) break;
