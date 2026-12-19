@@ -52,6 +52,9 @@ class Vercel extends WhisperGateway {
 
 class CustomGateway extends WhisperGateway {
   static label = "Custom gateway";
+  // Often a small local model. Give it more tries and time for a long task.
+  static forgiving = true;
+  static turns = 40;
 
   constructor(key, options, request) {
     super(key, options, request);

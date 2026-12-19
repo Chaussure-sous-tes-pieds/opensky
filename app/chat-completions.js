@@ -2,7 +2,7 @@ const { conversation } = require("./conversation");
 const { Speech, noTranscript } = require("./speech");
 const { readMessage, IncompleteResponseError } = require("./chat-stream");
 const { instructions } = require("./realtime");
-const { tool, validate, LocalCommands } = require("./commands");
+const { tool, validate, repair, LocalCommands } = require("./commands");
 
 // This check only adds a hint to the displayed answer. Some gateways leave
 // a closing tool tag and an extra brace after the JSON. Never dispatch it.
@@ -134,7 +134,9 @@ class ChatCompletions {
           }
         : { type: "text", text };
       const seen = new Set();
-      for (let i = 0; i < 20; i++) {
+      const limit = this.constructor.turns ?? 20;
+      let refused = 0;
+      for (let i = 0; i < limit; i++) {
         this.arm();
         if (!dialogue) {
           this.status("Looking…");
@@ -207,7 +209,7 @@ class ChatCompletions {
         }
         if (
           dialogue ||
-          message.tool_calls.length !== 1 ||
+          (message.tool_calls.length !== 1 && !this.constructor.forgiving) ||
           !message.tool_calls[0]?.id ||
           message.tool_calls[0].function?.name !== tool.name
         )
@@ -216,13 +218,41 @@ class ChatCompletions {
         if (typeof call.id !== "string" || seen.has(call.id))
           throw Error("Paused · Duplicate tool request.");
         seen.add(call.id);
-        let parsed;
+        // A call that breaks the rules hasn't done anything yet. Say why and
+        // let a local model try again, a few times, instead of giving up.
+        let result;
         try {
-          parsed = JSON.parse(call.function.arguments);
-        } catch {
-          throw Error("Invalid tool arguments from " + label + ".");
+          let parsed;
+          try {
+            parsed = JSON.parse(call.function.arguments);
+          } catch {
+            throw Error("Invalid tool arguments from " + label + ".");
+          }
+          let steps;
+          try {
+            steps = validate(
+              this.constructor.forgiving
+                ? repair(parsed?.steps)
+                : parsed?.steps,
+            );
+          } catch (e) {
+            throw Object.assign(e, { harmless: true });
+          }
+          result = await this.act(steps);
+          refused = 0;
+        } catch (e) {
+          if (turn.signal.aborted) return;
+          const harmless =
+            e.harmless || /^Invalid tool arguments/.test(e.message);
+          if (!this.constructor.forgiving || !harmless || ++refused > 3)
+            throw e;
+          // It never ran, so the same ID is not a repeat.
+          seen.delete(call.id);
+          result =
+            "Error: " +
+            e.message +
+            ". This step did not run. Use steps as a JSON array of 1 to 8 steps, each with action and effect. press takes the shortcut in text. Look at the new image and try again.";
         }
-        const result = await this.act(validate(parsed?.steps));
         if (turn.signal.aborted) return;
         messages.at(-1).content.splice(1);
         messages.push(message, {
@@ -230,8 +260,14 @@ class ChatCompletions {
           tool_call_id: call.id,
           content: result || "Executed",
         });
+        for (const extra of message.tool_calls.slice(1))
+          messages.push({
+            role: "tool",
+            tool_call_id: extra.id,
+            content: "Not executed. Send one call at a time.",
+          });
       }
-      throw Error("Paused after 20 steps.");
+      throw Error("Paused after " + limit + " steps.");
     } catch (e) {
       if (turn.signal.aborted) return;
       this.fail(

@@ -4,6 +4,7 @@ const { homedir } = require("node:os");
 const { gnome, isGnomeWayland } = require("./gnome");
 const { normalizeShortcut } = require("./commands");
 const { waylandCommands, scrollSteps } = require("./wayland");
+const { find } = require("./linux-apps");
 
 function run(file, args, stdin, signal) {
   signal?.throwIfAborted();
@@ -78,10 +79,14 @@ function chord(value) {
   if (
     parts.length > 4 ||
     parts.some((k) => !Object.hasOwn(modifiers, k)) ||
-    (!/^[a-z0-9]$/.test(key) && !Object.hasOwn(symbols, key))
+    (!/^(?:[a-z0-9]|f[1-9]|f1[0-2])$/.test(key) && !Object.hasOwn(symbols, key))
   )
     throw Error("Unsupported shortcut");
-  return { mods: parts.map((k) => modifiers[k]), key: symbols[key] || key };
+  return {
+    mods: parts.map((k) => modifiers[k]),
+    // X11 names function keys in capitals.
+    key: symbols[key] || (/^f\d/.test(key) ? key.toUpperCase() : key),
+  };
 }
 const apps = {
   files: ["xdg-open", homedir()],
@@ -102,19 +107,27 @@ const apps = {
 const gnomeApps = { ...apps, settings: ["gnome-control-center"] };
 const plasmaApps = {
   ...apps,
+  files: ["dolphin", "--new-window", homedir()],
   calculator: ["kcalc"],
   calendar: ["merkuro-calendar"],
   settings: ["systemsettings"],
-  textedit: ["kate"],
-  notepad: ["kate"],
+  textedit: ["kwrite"],
+  notepad: ["kwrite"],
 };
 function launch(name, list = apps) {
-  if (!Object.hasOwn(list, name)) throw Error("Unknown Linux application");
-  const [bin, ...args] = list[name];
+  const entry = Object.hasOwn(list, name) ? null : find(name);
+  if (!entry && !Object.hasOwn(list, name))
+    throw Error("Unknown Linux application");
+  const [bin, ...args] = entry ? ["gio", "launch", entry.file] : list[name];
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: "ignore", detached: true });
     child.once("error", () =>
-      reject(Error("Could not open " + bin + ". Is it installed?")),
+      // Nothing happened, so the model may try another way.
+      reject(
+        Object.assign(Error("Could not open " + bin + ". Is it installed?"), {
+          harmless: true,
+        }),
+      ),
     );
     child.once("spawn", () => {
       child.unref();

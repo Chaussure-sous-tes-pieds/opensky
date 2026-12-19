@@ -26,6 +26,10 @@ const symbols = {
   shift: 0xffe1,
   alt: 0xffe9,
   meta: 0xffeb,
+  // F1 to F12 are consecutive key symbols.
+  ...Object.fromEntries(
+    Array.from({ length: 12 }, (_, i) => ["f" + (i + 1), 0xffbe + i]),
+  ),
 };
 
 // Plasma implements the same RemoteDesktop and ScreenCast portals.

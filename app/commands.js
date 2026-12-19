@@ -1,6 +1,7 @@
 const { quickCommand } = require("./languages");
 const { shortcut } = require("./shortcuts");
 const { windowsApps } = require("./windows-apps");
+const { find: findApp } = require("./linux-apps");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const programs = {
   calendar: ["Calendar", "outlookcal:"],
@@ -50,7 +51,10 @@ function appName(text) {
 }
 // Every desktop driver accepts these chords.
 const chordPattern =
-  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown)";
+  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown" +
+  // Only the Linux portal driver has function keys.
+  (process.platform === "linux" ? "|f(?:[1-9]|1[0-2])" : "") +
+  ")";
 const chordOnly = new RegExp("^" + chordPattern + "$", "i");
 // Models and people spell the same keys many ways. Map every alias onto a
 // canonical chord the drivers and chordPattern already accept.
@@ -285,7 +289,10 @@ const tool = {
               type: "string",
               description:
                 "Literal typing, label, shortcut or app name: " +
-                appNames.join(", "),
+                appNames.join(", ") +
+                (process.platform === "linux"
+                  ? ", or the exact name of any installed app"
+                  : ""),
             },
             dy: {
               type: "integer",
@@ -307,6 +314,33 @@ const tool = {
     },
   },
 };
+// Small models put the right value in a nearly right place. Only rename what
+// can mean one thing. validate() still decides what may run.
+function repair(steps) {
+  if (typeof steps === "string")
+    try {
+      steps = JSON.parse(steps);
+    } catch {
+      return steps;
+    }
+  if (steps && !Array.isArray(steps) && steps.action) steps = [steps];
+  if (!Array.isArray(steps)) return steps;
+  return steps.map((step) => {
+    if (!step || typeof step !== "object") return step;
+    const s = { ...step };
+    if (s.action === "press" && s.text == null) {
+      const keys = s.key ?? s.keys ?? s.shortcut;
+      if (keys != null) s.text = Array.isArray(keys) ? keys.join("+") : keys;
+    }
+    if (s.action === "open" && s.text == null) s.text = s.app ?? s.name;
+    for (const k of ["x", "y", "w", "h", "dy", "seconds"]) {
+      if (s[k] === null) delete s[k];
+      else if (typeof s[k] === "string" && /^-?\d+(\.\d+)?$/.test(s[k]))
+        s[k] = Number(s[k]);
+    }
+    return s;
+  });
+}
 function validate(steps) {
   if (!Array.isArray(steps) || !steps.length || steps.length > maxSteps)
     throw Error(`Expected 1–${maxSteps} actions`);
@@ -320,7 +354,11 @@ function validate(steps) {
       throw Error("Invalid text");
     if (a === "open") {
       const name = appName(s.text);
-      if (!appNames.includes(name)) throw Error("Unsupported app");
+      if (
+        !appNames.includes(name) &&
+        !(process.platform === "linux" && findApp(s.text))
+      )
+        throw Error("Unsupported app");
       s.text = name;
     }
     if (a === "press") {
@@ -363,6 +401,7 @@ module.exports = {
   programs,
   folders,
   validate,
+  repair,
   tool,
   maxSteps,
 };
