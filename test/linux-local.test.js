@@ -31,6 +31,12 @@ test("near misses are repaired, wrong calls still fail", () => {
     "f2",
   );
   assert.equal(validate(repair([{ action: "click", x: "5", y: 6 }]))[0].x, 5);
+  const [click, type] = validate(
+    repair(
+      '[{"action": "click", "x": 5, y": 6}, {"action":"type","text":"a, y\\": 1"}]',
+    ),
+  );
+  assert.deepEqual([click.y, type.text], [6, 'a, y": 1']);
   for (const bad of [
     "x",
     null,

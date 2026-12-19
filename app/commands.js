@@ -317,12 +317,17 @@ const tool = {
 // Small models put the right value in a nearly right place. Only rename what
 // can mean one thing. validate() still decides what may run.
 function repair(steps) {
-  if (typeof steps === "string")
-    try {
-      steps = JSON.parse(steps);
-    } catch {
-      return steps;
-    }
+  if (typeof steps === "string") {
+    const read = (text) => {
+      try {
+        return JSON.parse(text);
+      } catch {}
+    };
+    // Some models lose the first quote of a name, as in `"x": 5, y": 6`.
+    const names = /([{,]\s*)(action|text|effect|seconds|x|y|w|h|dy)"\s*:/g;
+    steps = read(steps) ?? read(steps.replace(names, '$1"$2":'));
+    if (steps === undefined) throw Error("The steps aren’t valid JSON");
+  }
   if (steps && !Array.isArray(steps) && steps.action) steps = [steps];
   if (!Array.isArray(steps)) return steps;
   return steps.map((step) => {
