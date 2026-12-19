@@ -1266,10 +1266,8 @@ async function takeMedia(kind, arg) {
         })
         .toDataURL();
     }
-    // Small text gets lost in a small picture. Your own model reads more.
-    const side = provider() === "custom" ? 2560 : 1440;
-    if (Math.max(width, height) > side)
-      img = img.resize(width >= height ? { width: side } : { height: side });
+    if (Math.max(width, height) > 1440)
+      img = img.resize(width >= height ? { width: 1440 } : { height: 1440 });
     return "data:image/jpeg;base64," + img.toJPEG(78).toString("base64");
   }
   return new Promise((resolve, reject) => {
