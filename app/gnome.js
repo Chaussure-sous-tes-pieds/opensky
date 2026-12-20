@@ -376,7 +376,7 @@ function gnome(options) {
       }),
     // GNOME can only press keys that the active layout has.
     typable: async (text) => (await portal.call("typable", { text })).typable,
-    type: (text) => portal.call("type", { text }),
+    type: (text, _signal, batch) => portal.call("type", { text, batch }),
     paste: () => portal.call("paste"),
   };
 }

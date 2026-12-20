@@ -77,6 +77,26 @@ test("use the portal on GNOME and Plasma Wayland only", () => {
   assert(linux({ ...wayland, XDG_CURRENT_DESKTOP: "KDE" }).gnome);
 });
 
+test("only Plasma uses guarded typing and preserves chunk boundaries", async () => {
+  const wayland = { WAYLAND_DISPLAY: "wayland-0" };
+  assert(linux({ ...wayland, XDG_CURRENT_DESKTOP: "KDE" }).plasmaTyping);
+  assert(!linux({ ...wayland, XDG_CURRENT_DESKTOP: "GNOME" }).plasmaTyping);
+  const h = helper({});
+  const driver = gnome({ spawn: h.spawn });
+  try {
+    await driver.open();
+    for (const batch of ["first", "next", "last"])
+      await driver.type("ab", undefined, batch);
+    await driver.type("ab");
+    assert.deepEqual(
+      h.sent.filter((s) => s.op === "type").map((s) => s.batch),
+      ["first", "next", "last", undefined],
+    );
+  } finally {
+    driver.close();
+  }
+});
+
 test("recording on the secondary display never guesses a source", () => {
   const screens = [0, 1920].map((x, i) => ({
     id: i + 1,

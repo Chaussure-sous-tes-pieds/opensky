@@ -141,6 +141,7 @@ function linux(env = process.env, exec = run) {
     const driver = gnome();
     return {
       ...driver,
+      plasmaTyping: (env.XDG_CURRENT_DESKTOP || "").split(":").includes("KDE"),
       launch: (name) =>
         launch(
           name,

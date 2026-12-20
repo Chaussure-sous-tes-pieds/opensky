@@ -1752,13 +1752,28 @@ async function execute(steps, localOnly, resolveStep) {
         target,
       );
     else if (a === "type") {
-      for (const chunk of mac
+      const chunks = mac
         ? macText(s.text)
-        : driver.gnome
-          ? s.text.match(/.{1,60}/gsu)
-          : [s.text]) {
+        : driver.plasmaTyping
+          ? s.text.match(/.{1,24}/gsu)
+          : driver.gnome
+            ? s.text.match(/.{1,60}/gsu)
+            : [s.text];
+      const paced = driver.plasmaTyping && chunks.length > 1;
+      let remaining = paced ? chunks.length : 0;
+      for (const chunk of chunks) {
         await checkKeys();
-        await driver.type(chunk, signal);
+        let batch;
+        if (paced) {
+          batch =
+            remaining === chunks.length
+              ? "first"
+              : remaining === 1
+                ? "last"
+                : "next";
+          remaining--;
+        }
+        await driver.type(chunk, signal, batch);
         await delay(12);
       }
     }
