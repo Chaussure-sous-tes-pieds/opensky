@@ -98,7 +98,9 @@ Plasma implements the same desktop portals, so Opensky uses the GNOME path above
 
 **Take back control.** Move the mouse, click or press any key while Opensky works. Plasma reports key presses and clicks through the `ext-idle-notify-v1` Wayland protocol. If the compositor lacks it, only pointer movement pauses Opensky.
 
-**Typing.** Opensky reads the active layout from Plasma. Characters that need a dead key, such as `ã` on a Brazilian layout, are pasted like on GNOME.
+**Typing on Plasma.** For direct typing longer than 24 characters, Opensky checks the focused field through AT-SPI before and after each group of up to 24 characters. It checks focus, selection count, length and caret position locally without requesting the text. If the application does not expose a compatible editable field, the operation pauses. Automatic formatting or a selection can also cause a pause. Review the field before resuming. Keys already sent can still arrive, and edits that leave length and caret unchanged can go undetected. This check does not cover clipboard paste.
+
+Opensky reads the active layout from Plasma. Characters that need a dead key, such as `ã` on a Brazilian layout, are pasted like on GNOME.
 
 ## niri and Sway
 

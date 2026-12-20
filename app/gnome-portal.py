@@ -411,6 +411,81 @@ tell();
         invocation.return_value(None)
 
 
+class TypingGuard:
+    """Track only field identity and offsets, never read the text."""
+
+    def __init__(self, field, window, focused):
+        self.field, self.window, self.focused = field, window, focused
+        self.length, self.caret = self.position(window)
+
+    @classmethod
+    def bind(cls, window):
+        try:
+            gi.require_version("Atspi", "2.0")
+            from gi.repository import Atspi
+        except (ValueError, ImportError) as error:
+            raise RuntimeError("Paused · Long typing requires AT-SPI on Plasma.") from error
+        Atspi.set_timeout(300, 500)
+        root = Atspi.get_desktop(0)
+        state = Atspi.StateType
+        # Limit the search to the process identified by KWin. Do not query
+        # names, values, selections' contents or password fields.
+        for i in range(root.get_child_count()):
+            app = root.get_child_at_index(i)
+            if not app or app.get_process_id() != window["pid"]:
+                continue
+            pending = [app]
+            for _ in range(256):
+                if not pending:
+                    break
+                node = pending.pop()
+                if not node:
+                    continue
+                flags = node.get_state_set()
+                if flags.contains(state.FOCUSED) and flags.contains(state.EDITABLE):
+                    if node.get_role() == Atspi.Role.PASSWORD_TEXT:
+                        break
+
+                    def focused():
+                        node.clear_cache()
+                        current = node.get_state_set()
+                        return current.contains(state.FOCUSED) and current.contains(state.EDITABLE)
+
+                    return cls(node, window["id"], focused)
+                if flags.contains(state.MANAGES_DESCENDANTS):
+                    continue
+                for pos in range(min(node.get_child_count(), 256 - len(pending))):
+                    pending.append(node.get_child_at_index(pos))
+        raise RuntimeError("Paused · Cannot verify the focused text field on Plasma.")
+
+    def position(self, window):
+        if window != self.window or not self.focused() or self.field.get_n_selections() != 0:
+            raise RuntimeError("Paused · The target changed. Ask again.")
+        # The target can insert characters between the two D-Bus calls.
+        caret = self.field.get_caret_offset()
+        length = self.field.get_character_count()
+        if not 0 <= caret <= length:
+            raise RuntimeError("Paused · Cannot verify the insertion point.")
+        return length, caret
+
+    def expect(self, count):
+        self.length += count
+        self.caret += count
+
+    def check(self, window, settling=False):
+        deadline = time.monotonic() + 0.8
+        while True:
+            length, caret = self.position(window)
+            if (length, caret) == (self.length, self.caret):
+                return
+            if (not settling or length > self.length or caret > self.caret
+                    or time.monotonic() >= deadline):
+                raise RuntimeError("Paused · You took control")
+            # The target can still be processing the previous chunk. Only
+            # wait after sending, never between the last check and input.
+            time.sleep(0.01)
+
+
 class Activity:
     """Tell the person's input apart from ours.
 
@@ -942,6 +1017,18 @@ class Desktop:
         codes = self.keyboard.text(message["text"])
         if codes is None:
             raise ValueError("The active keyboard layout can't type this text.")
+        batch = message.get("batch")
+        guard = None
+        if batch and plasma():
+            window = self.window and self.window.active
+            if not window or not window.get("pid"):
+                raise RuntimeError("Paused · Cannot verify the active window.")
+            if batch == "first":
+                self.typing_guard = TypingGuard.bind(window)
+            guard = getattr(self, "typing_guard", None)
+            if not guard:
+                raise RuntimeError("Paused · Missing typing target.")
+            guard.check(window["id"])
         for code in codes:
             if isinstance(code, tuple):
                 position, shift = code
@@ -949,6 +1036,12 @@ class Desktop:
                 self.chord([*keys, (position, True)])
             else:
                 self.chord([(code, False)])
+
+        if guard:
+            guard.expect(len(message["text"]))
+            guard.check(window["id"], settling=True)
+            if batch == "last":
+                self.typing_guard = None
 
     def paste(self, _message):
         # Terminals don't paste with Ctrl + V. This works in both.

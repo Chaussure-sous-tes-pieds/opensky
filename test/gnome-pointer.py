@@ -245,6 +245,68 @@ class PlasmaTest(unittest.TestCase):
             activity.update(self.time, idle.seconds(activity.sent))
         self.assertTrue(activity.active(self.time))
 
+    def test_continuous_typing_stops_at_unexpected_edit(self):
+        field = Mock()
+        field.get_character_count.return_value = 10
+        field.get_caret_offset.return_value = 7
+        field.get_n_selections.return_value = 0
+        guard = portal["TypingGuard"](field, "window", lambda: True)
+        guard.expect(24)
+        field.get_character_count.return_value = 34
+        field.get_caret_offset.return_value = 31
+        guard.check("window")
+        # A Space added while the idle signal stays busy.
+        field.get_character_count.return_value = 35
+        field.get_caret_offset.return_value = 32
+        with self.assertRaisesRegex(RuntimeError, "took control"):
+            guard.check("window")
+        field.get_text.assert_not_called()
+
+    def test_continuous_typing_loses_focus_or_caret(self):
+        field = Mock()
+        field.get_character_count.return_value = 10
+        field.get_caret_offset.return_value = 7
+        field.get_n_selections.return_value = 0
+        focus = Mock(return_value=True)
+        guard = portal["TypingGuard"](field, "window", focus)
+        with self.assertRaises(RuntimeError):
+            guard.check("another window")
+        focus.return_value = False
+        with self.assertRaises(RuntimeError):
+            guard.check("window")
+        focus.return_value = True
+        field.get_caret_offset.return_value = 6
+        with self.assertRaises(RuntimeError):
+            guard.check("window")
+        field.get_n_selections.return_value = 1
+        with self.assertRaises(RuntimeError):
+            portal["TypingGuard"](field, "window", focus)
+
+    def test_extra_character_mid_chunk_blocks_the_following_chunk(self):
+        desktop = object.__new__(portal["Desktop"])
+        desktop.window = Mock(active={"id": "test", "pid": 42})
+        desktop.keyboard = Mock()
+        desktop.keyboard.text.side_effect = lambda text: list(map(ord, text))
+        field = Mock()
+        field.get_n_selections.return_value = 0
+        counts = [0]
+        field.get_character_count.side_effect = lambda: counts[0]
+        field.get_caret_offset.side_effect = lambda: counts[0]
+        guard = portal["TypingGuard"](field, "test", lambda: True)
+
+        def insert(_keys):
+            counts[0] += 1
+            if counts[0] == 30:
+                counts[0] += 1  # manual Space inside the second chunk
+
+        desktop.chord = Mock(side_effect=insert)
+        with patch.object(portal["TypingGuard"], "bind", return_value=guard):
+            with self.assertRaisesRegex(RuntimeError, "took control"):
+                for phase in ("first", "next", "last"):
+                    desktop.type({"batch": phase, "text": "a" * 24})
+        self.assertEqual(desktop.chord.call_count, 48)
+        self.assertEqual(counts[0], 49)
+
     def test_person_types_during_ours(self):
         # The person starts typing while we type, so KWin never reports idle.
         activity, idle = portal["Activity"](), self.idle(idle_since=1.0)
